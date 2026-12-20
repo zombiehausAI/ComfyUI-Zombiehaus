@@ -48,8 +48,8 @@ The Text Editor node provides a full-featured dual text editing interface (Posit
 - **curator_negative** (STRING): Curated negative trait. Replaces `{curator}` in the negative prompt.
 - **positive_input** (STRING): Positive text from another node (overrides widget)
 - **negative_input** (STRING): Negative text from another node (overrides widget)
-- **positive_embedding** (STRING): Embedding string to append to positive text (e.g., from LoRA Loader)
-- **negative_embedding** (STRING): Embedding string to append to negative text
+- **positive_embedding** (STRING): Embedding string to append to positive text (e.g., from [Embedding Loader](embedding-loader.md))
+- **negative_embedding** (STRING): Embedding string to append to negative text (e.g., from [Embedding Loader](embedding-loader.md))
 
 ## Outputs
 
@@ -543,6 +543,28 @@ A rapid, one-click visual dock above the editor to inject curated prompt tokens 
         Lyra: { lora: "<lora:Characters/Lyra_V2:1.0>", eyes: "hazel", hair: "brunette", style: "fantasy" }
         ```
         - **Full Catalog Import (`all(...)`)**: Assign to a variable using `$characters = all(__characters__);` (or `$characters = all(characters);`). The entire file is loaded into a first-class `PromptDict` lookup table.
+        - **Filtering Catalogs & Lists (`.Where(...)`)**:
+          Filter objects dynamically based on their property values using LINQ-style predicate expressions:
+          ```text
+          $list = all(__characters__).Where(hair == "jet black");
+          $listitem = $list.random;
+
+          portrait of $listitem.name, $listitem.eyes eyes, $listitem.hair hair, $listitem.lora
+          ```
+          - **Operators**: Supports `==`, `!=`, `<`, `>`, `<=`, `>=`, `contains`, `in`, and regex matching `~=`.
+          - **Compound Conditions**: Combine clauses using `&&` (or `and`) and `||` (or `or`), with optional parentheses:
+            ```text
+            $filtered = all(__characters__).Where((hair == "jet black" || hair == "dark brown") && style == "cyberpunk");
+            ```
+          - **Chaining**: Chain `.Where(...)` with `.random`, `.first`, `.last`, or `.count`:
+            ```text
+            $chosen = all(__characters__).Where(style == "cyberpunk").random;
+            ```
+        - **Using Object Names in Filename & Save Image**:
+          When an object like `Aria: { lora: "...", hair: "jet black" }` is selected in your prompt, its name (`"Aria"`) is automatically registered in the prompt variable bus. You can use it directly in **Zombiehaus Save Image** filename prefixes:
+          - `%name%` or `%character%`: automatically extracts the name of any selected character object.
+          - `%listitem%` or `%listitem.name%`: uses the specific variable's name or property.
+          - Or use the **Zombiehaus Prompt Variable** node to feed any variable into standard ComfyUI `SaveImage` nodes!
         - **Targeted Entity Lookup**: Access specific characters via dot notation or bracket access:
           ```text
           $characters = all(__characters__);
@@ -861,11 +883,11 @@ Each saved prompt is a `.json` file with the following structure:
 Model Loader → CLIP → Text Editor (edit prompt) → CLIP Text Encode → KSampler
 ```
 
-### With Embeddings from LoRA
+### With Textual Inversion Embeddings
 ```
-LoRA Loader → embedding_str → Text Editor (+ text)
+Embedding Loader → positive_embedding / negative_embedding → Text Editor (+ text)
                  ↓
-             CLIP Text Encode → KSampler
+             CLIP Text Encode / Conditioning → KSampler
 ```
 
 ### Prompt Library
@@ -998,3 +1020,10 @@ All comments remain preserved in your editor UI, in saved JSON files, and in wor
   2. Open ComfyUI Settings $\rightarrow$ Zombiehaus and click **"🔍 Check Status / Refresh"** to view the live connection test.
   3. Ensure the URL does not contain typos or accidental trailing characters (e.g. `192.168.x.x.:11434` is automatically cleaned up, but ensure the port is `11434`).
   4. If Ollama is running on a different machine on your local network, ensure that machine has `OLLAMA_HOST=0.0.0.0` set so it listens for network connections, and verify your firewall allows port 11434.
+- **Cursor / Caret Misalignment or Drift**:
+  - The editor synchronizes a transparent `<textarea>` directly on top of a syntax-highlighted backdrop `<div>`. Both elements are locked to identical monospace typography (`'Cascadia Code', Consolas, Menlo, Monaco, monospace`), `letter-spacing: 0px`, `word-spacing: 0px`, `text-indent: 0px`, `font-variant-ligatures: none`, `border: 0px none transparent`, `margin: 0px`, and identical padding.
+  - Geometry alignment uses local parent layout offsets (`ta.offsetLeft`, `ta.offsetWidth`), ensuring pixel-perfect alignment across all canvas zoom levels and CSS transforms without matrix scaling distortion.
+  - All token spans (`weight`, `rainbow_paren`, `keyword`, `macro`, etc.) enforce `font-weight: inherit !important;` and `letter-spacing: inherit !important;`. This prevents bold glyph width variances in system fonts (such as Consolas or fallback monospace fonts) from causing cumulative horizontal character shift or caret offset.
+  - Native browser spellchecking and autocorrect are explicitly disabled (`spellcheck="false"`) on both canvas and popout textareas so browser grammar engines do not perturb word boundaries or caret hit testing.
+  - In the Popout Studio editor, all typography choices use pure monospace fonts with strict geometry synchronization on scroll and resize.
+  - If you experience text drift in custom browser setups, reload the browser tab with `Ctrl + F5` or toggle **Syntax Theme** to `Off (Plain Text)` to switch to single-layer native editing.

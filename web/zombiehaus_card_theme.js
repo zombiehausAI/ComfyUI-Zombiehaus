@@ -104,6 +104,7 @@ let _lastPrimaryPos = null;
 let _dragCluster = new Set();
 let _clusterOffsets = new Map();
 let _draggedNodeFromRack = null;
+let _rackResizing = null;
 
 try {
     const savedName = localStorage.getItem("zombiehaus_card_theme_name");
@@ -136,6 +137,42 @@ function getActiveTheme() {
         return _customThemes[_activeThemeName];
     }
     return CARD_THEME_PRESETS[_activeThemeName] || CARD_THEME_PRESETS["Zombiehaus Neon (Default)"];
+}
+
+// ── Active Node Execution Tracking & Pulse Loop ──────────────────────────────
+let _zh_executingNodeId = null;
+let _zh_animatingExecution = false;
+
+function isNodeActiveExecuting(node) {
+    if (!node || node.id == null) return false;
+    const nid = String(node.id);
+    return (
+        (_zh_executingNodeId != null && String(_zh_executingNodeId) === nid) ||
+        (window._zh_executingNodeId != null && String(window._zh_executingNodeId) === nid)
+    );
+}
+
+function triggerExecutionAnimationLoop() {
+    if (_zh_animatingExecution) return;
+    _zh_animatingExecution = true;
+    function tick() {
+        const hasActive = (
+            _zh_executingNodeId != null ||
+            (window._zh_executingNodeId != null)
+        );
+        if (hasActive) {
+            if (typeof app !== "undefined" && app.canvas) {
+                app.canvas.setDirty(true, true);
+            }
+            requestAnimationFrame(tick);
+        } else {
+            _zh_animatingExecution = false;
+            if (typeof app !== "undefined" && app.canvas) {
+                app.canvas.setDirty(true, true);
+            }
+        }
+    }
+    requestAnimationFrame(tick);
 }
 
 // ── Docking & Magnetized Link Highlight Color Resolver ────────────────────────
@@ -408,11 +445,57 @@ function findRackContainingNode(node) {
     return null;
 }
 
-function getRackNodes(rack) {
-    if (!rack || !app.graph?._nodes) return [];
-    return app.graph._nodes.filter((n) => (
+function syncRackNodes(rack, draggingNode = null) {
+    if (!rack || !rack.pos || !rack.size || !app.graph?._nodes) return;
+    const railX = rack.pos[0] + 16;
+    const innerW = Math.max(220, rack.size[0] - 32);
+    const startY = rack.pos[1] + 74;
+    const slotPitch = 38;
+
+    const nodes = app.graph._nodes.filter((n) => (
         n && n.flags?.collapsed && n._equipment_rack === rack
     ));
+    if (nodes.length === 0) return;
+
+    nodes.sort((a, b) => {
+        const slotA = (typeof a._rack_slot === "number") ? a._rack_slot : ((a.pos?.[1] || 0) - startY) / slotPitch;
+        const slotB = (typeof b._rack_slot === "number") ? b._rack_slot : ((b.pos?.[1] || 0) - startY) / slotPitch;
+        return slotA - slotB;
+    });
+
+    nodes.forEach((n, idx) => {
+        n._rack_slot = idx;
+        n._in_equipment_rack = true;
+        n._equipment_rack = rack;
+        n._collapsed_width = innerW;
+        if (n.size) n.size[0] = innerW;
+
+        if (n !== draggingNode && !n._is_unlatched_from_rack && n.pos) {
+            n.pos[0] = railX;
+            n.pos[1] = startY + idx * slotPitch;
+        }
+    });
+
+    const minH = Math.max(100, 74 + nodes.length * slotPitch + 14);
+    if ((rack.size[1] || 0) < minH) {
+        rack.size[1] = minH;
+    }
+    rack._nodes = nodes;
+}
+
+function getRackNodes(rack) {
+    if (!rack || !app.graph?._nodes) return [];
+    const nodes = app.graph._nodes.filter((n) => (
+        n && n.flags?.collapsed && n._equipment_rack === rack
+    ));
+    const startY = (rack.pos ? rack.pos[1] : 0) + 74;
+    const slotPitch = 38;
+    nodes.sort((a, b) => {
+        const slotA = (typeof a._rack_slot === "number") ? a._rack_slot : ((a.pos?.[1] || 0) - startY) / slotPitch;
+        const slotB = (typeof b._rack_slot === "number") ? b._rack_slot : ((b.pos?.[1] || 0) - startY) / slotPitch;
+        return slotA - slotB;
+    });
+    return nodes;
 }
 
 function resolveCanvasAndCtx(arg1, arg2) {
@@ -456,12 +539,31 @@ function sanitizeGraphGroups(graph) {
         r.is_equipment_rack = true;
     }
 
+    // Auto-unseat any node that was expanded to full size
+    for (const n of graph._nodes) {
+        if (!n) continue;
+        if (n._equipment_rack && !n.flags?.collapsed) {
+            const r = n._equipment_rack;
+            delete n._equipment_rack;
+            n._in_equipment_rack = false;
+            delete n._rack_slot;
+            delete n._is_unlatched_from_rack;
+            n._collapsed_width = null;
+            if (r && r.pos && r.size && n.pos) {
+                n.pos[0] = r.pos[0] + r.size[0] + 30;
+                compactRackNodes(r, app.canvas);
+            }
+        }
+    }
+
     // Clean up stale rack references if rack was removed from graph
     for (const n of graph._nodes) {
         if (!n) continue;
         if (n._equipment_rack && !graph._groups.includes(n._equipment_rack)) {
             delete n._equipment_rack;
             n._in_equipment_rack = false;
+            delete n._rack_slot;
+            delete n._is_unlatched_from_rack;
         }
     }
 
@@ -485,7 +587,7 @@ function sanitizeGraphGroups(graph) {
 
     // Ensure each rack's _nodes strictly contains only its own assigned nodes
     for (const r of racks) {
-        r._nodes = graph._nodes.filter((n) => n && n.flags?.collapsed && n._equipment_rack === r);
+        syncRackNodes(r);
     }
 }
 
@@ -521,47 +623,76 @@ function createEquipmentRack(canvas, pos) {
     return rack;
 }
 
-function slotNodesIntoRack(rack, nodes, canvas) {
-    if (!rack || !nodes) return;
-    const railX = rack.pos[0] + 16;
+function insertNodeIntoRack(rack, node, targetSlot = null, canvas = null) {
+    if (!rack || !node) return;
     const innerW = Math.max(220, rack.size[0] - 32);
-    const startY = rack.pos[1] + 74; // Aligns 1U module top neatly at rack.pos[1] + 44
-    const slotPitch = 38;
+    node.flags = node.flags || {};
+    node.flags.collapsed = true;
+    node._in_equipment_rack = true;
+    node._equipment_rack = rack;
+    node._collapsed_width = innerW;
+    if (node.size) node.size[0] = innerW;
+    delete node._is_unlatched_from_rack;
 
-    // Find all nodes that belong in this rack
-    const existing = (rack._nodes || []).filter((n) => n && n.flags?.collapsed && !nodes.includes(n));
-    const allNodes = [...existing, ...nodes.filter((n) => n && n.pos)];
+    const existing = getRackNodes(rack).filter((n) => n !== node);
+    const clampedSlot = (typeof targetSlot === "number")
+        ? Math.max(0, Math.min(existing.length, targetSlot))
+        : existing.length;
+    existing.splice(clampedSlot, 0, node);
 
-    // Sort by Y coordinate so dragging up/down in rack reorders intuitively
-    allNodes.sort((a, b) => (a.pos[1] || 0) - (b.pos[1] || 0));
-
-    allNodes.forEach((n, idx) => {
-        n.flags = n.flags || {};
-        n.flags.collapsed = true;
-        n._collapsed_width = innerW;
-        n.size[0] = innerW;
-        n.pos[0] = railX;
-        n.pos[1] = startY + idx * slotPitch;
+    existing.forEach((n, idx) => {
+        n._rack_slot = idx;
         n._in_equipment_rack = true;
         n._equipment_rack = rack;
-        if (n.setDirtyCanvas) n.setDirtyCanvas(true, true);
+        n._collapsed_width = innerW;
+        if (n.size) n.size[0] = innerW;
     });
 
-    const neededH = Math.max(180, 56 + allNodes.length * slotPitch);
-    if (rack.size[1] < neededH) {
-        rack.size[1] = neededH;
-    }
+    syncRackNodes(rack);
+    if (canvas) canvas.setDirty(true, true);
+}
 
-    rack.recomputeInsideNodes?.();
+function slotNodesIntoRack(rack, nodes, canvas) {
+    if (!rack || !nodes || nodes.length === 0) return;
+    const innerW = Math.max(220, rack.size[0] - 32);
+    const existing = getRackNodes(rack).filter((n) => !nodes.includes(n));
+    const all = [...existing, ...nodes.filter((n) => n && n.pos)];
+    all.sort((a, b) => (a.pos[1] || 0) - (b.pos[1] || 0));
+
+    all.forEach((n, idx) => {
+        n.flags = n.flags || {};
+        n.flags.collapsed = true;
+        n._rack_slot = idx;
+        n._in_equipment_rack = true;
+        n._equipment_rack = rack;
+        n._collapsed_width = innerW;
+        if (n.size) n.size[0] = innerW;
+        delete n._is_unlatched_from_rack;
+    });
+
+    syncRackNodes(rack);
     if (canvas) canvas.setDirty(true, true);
 }
 
 function compactRackNodes(rack, canvas) {
     if (!rack || !app.graph?._nodes) return;
-    const nodesInside = app.graph._nodes.filter((n) => (
-        n && n.flags?.collapsed && n._equipment_rack === rack
-    ));
-    slotNodesIntoRack(rack, nodesInside, canvas);
+    const nodes = getRackNodes(rack);
+    nodes.forEach((n, idx) => {
+        n._rack_slot = idx;
+        delete n._is_unlatched_from_rack;
+    });
+    syncRackNodes(rack);
+    if (canvas) canvas.setDirty(true, true);
+}
+
+function setRackHeight(rack, targetH, canvas) {
+    if (!rack || !rack.size) return;
+    const nodes = getRackNodes(rack);
+    const minH = Math.max(100, 74 + nodes.length * 38 + 14);
+    rack.size[1] = Math.max(minH, targetH);
+    syncRackNodes(rack);
+    if (canvas) canvas.setDirty(true, true);
+    showDockingToast(`📏 Set rack height to ${rack.size[1]}px`);
 }
 
 function rackAllMinimizedNodes(canvas) {
@@ -605,7 +736,7 @@ function sendNodeToNearestRack(node, canvas) {
         nearestRack = createEquipmentRack(canvas, [node.pos[0] - 20, node.pos[1] - 50]);
     }
     if (nearestRack) {
-        slotNodesIntoRack(nearestRack, [node], canvas);
+        insertNodeIntoRack(nearestRack, node, null, canvas);
         showDockingToast(`🗄️ Slotted "${node.title || node.type}" into ${nearestRack.title || "Equipment Rack"}`);
     }
 }
@@ -615,13 +746,361 @@ function detachNodeFromRack(node, canvas) {
     const inRack = findRackContainingNode(node);
     delete node._equipment_rack;
     node._in_equipment_rack = false;
+    delete node._rack_slot;
+    delete node._is_unlatched_from_rack;
     node._collapsed_width = null;
     node.pos[0] += (inRack ? inRack.size[0] : 320) + 30;
     if (inRack) {
         compactRackNodes(inRack, canvas);
     }
-    if (canvas) canvas.setDirty(true, true);
     showDockingToast(`🗄️ Detached "${node.title || node.type}" from Rack`);
+}
+
+function applyRackOrder(rack, orderedNodes, canvas = null) {
+    if (!rack || !orderedNodes) return;
+    const innerW = Math.max(220, rack.size[0] - 32);
+    orderedNodes.forEach((n, idx) => {
+        n._rack_slot = idx;
+        n._in_equipment_rack = true;
+        n._equipment_rack = rack;
+        n._collapsed_width = innerW;
+        if (n.size) n.size[0] = innerW;
+        delete n._is_unlatched_from_rack;
+    });
+    syncRackNodes(rack);
+    if (canvas) canvas.setDirty(true, true);
+    if (app.graph?.change) app.graph.change();
+}
+
+function moveNodeInRack(rack, node, delta, canvas = null) {
+    if (!rack || !node) return;
+    const nodes = getRackNodes(rack);
+    const curIdx = nodes.indexOf(node);
+    if (curIdx < 0) return;
+    const targetIdx = curIdx + delta;
+    if (targetIdx < 0 || targetIdx >= nodes.length) return;
+
+    nodes.splice(curIdx, 1);
+    nodes.splice(targetIdx, 0, node);
+    applyRackOrder(rack, nodes, canvas);
+    const label = node.getTitle ? node.getTitle() : (node.title || node.type);
+    showDockingToast(`🗄️ Moved "${label}" to slot ${targetIdx + 1}`);
+}
+
+function moveNodeToRackExtreme(rack, node, position, canvas = null) {
+    if (!rack || !node) return;
+    const nodes = getRackNodes(rack);
+    const curIdx = nodes.indexOf(node);
+    if (curIdx < 0) return;
+
+    nodes.splice(curIdx, 1);
+    if (position === "top") {
+        nodes.unshift(node);
+    } else {
+        nodes.push(node);
+    }
+    applyRackOrder(rack, nodes, canvas);
+    const label = node.getTitle ? node.getTitle() : (node.title || node.type);
+    showDockingToast(`🗄️ Moved "${label}" to ${position === "top" ? "top" : "bottom"} of rack`);
+}
+
+function promptSetNodeSlot(rack, node, canvas = null) {
+    if (!rack || !node) return;
+    const nodes = getRackNodes(rack);
+    const curIdx = nodes.indexOf(node);
+    const total = nodes.length;
+    const label = node.getTitle ? node.getTitle() : (node.title || node.type);
+
+    const input = prompt(`Enter new slot number for "${label}" (1 to ${total}):`, String(curIdx + 1));
+    if (input === null) return;
+    const slotNum = parseInt(input.trim(), 10);
+    if (isNaN(slotNum) || slotNum < 1 || slotNum > total) {
+        showDockingToast(`⚠️ Invalid slot number (must be 1 to ${total})`);
+        return;
+    }
+    const targetIdx = slotNum - 1;
+    nodes.splice(curIdx, 1);
+    nodes.splice(targetIdx, 0, node);
+    applyRackOrder(rack, nodes, canvas);
+    showDockingToast(`🗄️ Moved "${label}" to slot ${slotNum}`);
+}
+
+function sortRackNodesAlphabetical(rack, descending = false, canvas = null) {
+    if (!rack) return;
+    const nodes = getRackNodes(rack);
+    nodes.sort((a, b) => {
+        const tA = (a.getTitle ? a.getTitle() : (a.title || a.type || "")).toLowerCase();
+        const tB = (b.getTitle ? b.getTitle() : (b.title || b.type || "")).toLowerCase();
+        return descending ? tB.localeCompare(tA) : tA.localeCompare(tB);
+    });
+    applyRackOrder(rack, nodes, canvas);
+    showDockingToast(`🗄️ Sorted rack modules ${descending ? "Z to A" : "A to Z"}`);
+}
+
+function reverseRackNodes(rack, canvas = null) {
+    if (!rack) return;
+    const nodes = getRackNodes(rack);
+    nodes.reverse();
+    applyRackOrder(rack, nodes, canvas);
+    showDockingToast("🗄️ Reversed rack module order");
+}
+
+function openRackOrganizerModal(rack, canvas) {
+    if (!rack) return;
+    const existing = document.getElementById("zombiehaus-rack-organizer-modal");
+    if (existing) existing.remove();
+
+    let rackNodes = [...getRackNodes(rack)];
+    const rackTitle = rack.title || "Equipment Rack";
+
+    const overlay = document.createElement("div");
+    overlay.id = "zombiehaus-rack-organizer-modal";
+    overlay.style.cssText = `
+        position: fixed; inset: 0; background: rgba(0, 0, 0, 0.82);
+        display: flex; align-items: center; justify-content: center;
+        z-index: 10010; backdrop-filter: blur(6px);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    `;
+
+    const dialog = document.createElement("div");
+    dialog.style.cssText = `
+        background: #181825; border: 1px solid rgba(137, 180, 250, 0.35);
+        border-radius: 14px; width: 620px; max-width: 95vw; max-height: 85vh;
+        display: flex; flex-direction: column; overflow: hidden;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85); color: #cdd6f4;
+    `;
+
+    // Header
+    const head = document.createElement("div");
+    head.style.cssText = `
+        padding: 14px 18px; border-bottom: 1px solid #313244;
+        display: flex; justify-content: space-between; align-items: center;
+        background: #1e1e2e;
+    `;
+    head.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 18px;">🗄️</span>
+            <div>
+                <div style="font-size: 15px; font-weight: 700; color: #89b4fa;">Arrange Equipment Rack Modules</div>
+                <div style="font-size: 11px; color: #a6adc8;">${rackTitle} (${rackNodes.length} slotted 1U modules)</div>
+            </div>
+        </div>
+    `;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.textContent = "✕";
+    closeBtn.style.cssText = "background: none; border: none; color: #6c7086; font-size: 18px; cursor: pointer; padding: 2px 8px;";
+    closeBtn.onclick = () => overlay.remove();
+    head.appendChild(closeBtn);
+    dialog.appendChild(head);
+
+    // Toolbar (Quick Sort Buttons)
+    const toolbar = document.createElement("div");
+    toolbar.style.cssText = "display: flex; align-items: center; gap: 8px; padding: 10px 18px; background: rgba(22, 22, 34, 0.95); border-bottom: 1px solid rgba(255, 255, 255, 0.06); flex-wrap: wrap;";
+    
+    toolbar.innerHTML = `
+        <span style="font-size: 11px; font-weight: 700; color: #bac2de; margin-right: 4px;">Quick Actions:</span>
+        <button id="zh-ro-sort-az" type="button" style="background: rgba(137, 180, 250, 0.12); border: 1px solid rgba(137, 180, 250, 0.35); border-radius: 6px; padding: 4px 10px; color: #89b4fa; font-size: 11px; font-weight: 600; cursor: pointer;">🔤 Sort A-Z</button>
+        <button id="zh-ro-sort-za" type="button" style="background: rgba(137, 180, 250, 0.12); border: 1px solid rgba(137, 180, 250, 0.35); border-radius: 6px; padding: 4px 10px; color: #89b4fa; font-size: 11px; font-weight: 600; cursor: pointer;">🔤 Sort Z-A</button>
+        <button id="zh-ro-reverse" type="button" style="background: rgba(203, 166, 247, 0.12); border: 1px solid rgba(203, 166, 247, 0.35); border-radius: 6px; padding: 4px 10px; color: #cba6f7; font-size: 11px; font-weight: 600; cursor: pointer;">🔄 Reverse</button>
+        <button id="zh-ro-clean" type="button" style="background: rgba(166, 227, 161, 0.12); border: 1px solid rgba(166, 227, 161, 0.35); border-radius: 6px; padding: 4px 10px; color: #a6e3a1; font-size: 11px; font-weight: 600; cursor: pointer; margin-left: auto;">🗄️ Reset to Canvas</button>
+    `;
+    dialog.appendChild(toolbar);
+
+    // List container
+    const listContainer = document.createElement("div");
+    listContainer.style.cssText = "flex: 1; overflow-y: auto; padding: 12px 18px; display: flex; flex-direction: column; gap: 6px;";
+    dialog.appendChild(listContainer);
+
+    let draggedItemIdx = null;
+
+    function renderList() {
+        listContainer.innerHTML = "";
+        if (rackNodes.length === 0) {
+            listContainer.innerHTML = `<div style="text-align: center; padding: 40px; color: #6c7086; font-size: 13px;">No modules slotted in this rack.<br>Collapse nodes (Alt+C) and drag them into the rack!</div>`;
+            return;
+        }
+
+        rackNodes.forEach((node, idx) => {
+            const rawTitle = (node.getTitle ? node.getTitle() : (node.title || node.type)) || "Node";
+            const row = document.createElement("div");
+            row.draggable = true;
+            row.dataset.idx = idx;
+            row.style.cssText = `
+                display: flex; align-items: center; justify-content: space-between;
+                padding: 8px 12px; background: rgba(30, 30, 46, 0.85);
+                border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px;
+                cursor: grab; user-select: none; transition: background 0.15s, border-color 0.15s;
+            `;
+
+            row.ondragstart = (e) => {
+                draggedItemIdx = idx;
+                e.dataTransfer.effectAllowed = "move";
+                row.style.opacity = "0.4";
+            };
+
+            row.ondragend = () => {
+                draggedItemIdx = null;
+                row.style.opacity = "1";
+                renderList();
+            };
+
+            row.ondragover = (e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                row.style.borderColor = "#00f0ff";
+                row.style.background = "rgba(0, 240, 255, 0.1)";
+            };
+
+            row.ondragleave = () => {
+                row.style.borderColor = "rgba(255, 255, 255, 0.08)";
+                row.style.background = "rgba(30, 30, 46, 0.85)";
+            };
+
+            row.ondrop = (e) => {
+                e.preventDefault();
+                row.style.borderColor = "rgba(255, 255, 255, 0.08)";
+                row.style.background = "rgba(30, 30, 46, 0.85)";
+                if (draggedItemIdx !== null && draggedItemIdx !== idx) {
+                    const movedItem = rackNodes.splice(draggedItemIdx, 1)[0];
+                    rackNodes.splice(idx, 0, movedItem);
+                    renderList();
+                }
+            };
+
+            const inCount = node.inputs ? node.inputs.length : 0;
+            const outCount = node.outputs ? node.outputs.length : 0;
+
+            row.innerHTML = `
+                <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+                    <span style="font-size: 15px; color: #6c7086; cursor: grab; font-weight: 700;">⠿</span>
+                    <span style="display: inline-block; width: 24px; height: 24px; line-height: 24px; text-align: center; border-radius: 6px; background: rgba(137, 180, 250, 0.15); color: #89b4fa; font-weight: 800; font-size: 11px; flex-shrink: 0;">${idx + 1}</span>
+                    <div style="min-width: 0;">
+                        <div style="font-size: 12px; font-weight: 700; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;">${rawTitle}</div>
+                        <div style="font-size: 10px; color: #a6adc8; display: flex; gap: 8px;">
+                            <span>${node.type || "Node"}</span>
+                            <span>•</span>
+                            <span style="color: #89b4fa;">${inCount} in</span>
+                            <span>•</span>
+                            <span style="color: #cba6f7;">${outCount} out</span>
+                        </div>
+                    </div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+                    <button class="zh-ro-btn-top" title="Move to Top" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #cdd6f4; border-radius: 4px; padding: 4px 6px; font-size: 10px; cursor: pointer;" ${idx === 0 ? "disabled style='opacity:0.3; cursor:default;'" : ""}>🔝</button>
+                    <button class="zh-ro-btn-up" title="Move Up" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #cdd6f4; border-radius: 4px; padding: 4px 8px; font-size: 11px; cursor: pointer;" ${idx === 0 ? "disabled style='opacity:0.3; cursor:default;'" : ""}>▲</button>
+                    <button class="zh-ro-btn-down" title="Move Down" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #cdd6f4; border-radius: 4px; padding: 4px 8px; font-size: 11px; cursor: pointer;" ${idx === rackNodes.length - 1 ? "disabled style='opacity:0.3; cursor:default;'" : ""}>▼</button>
+                    <button class="zh-ro-btn-bot" title="Move to Bottom" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #cdd6f4; border-radius: 4px; padding: 4px 6px; font-size: 10px; cursor: pointer;" ${idx === rackNodes.length - 1 ? "disabled style='opacity:0.3; cursor:default;'" : ""}>🔚</button>
+                    <button class="zh-ro-btn-del" title="Detach from Rack" style="background: rgba(243, 139, 168, 0.12); border: 1px solid rgba(243, 139, 168, 0.35); color: #f38ba8; border-radius: 4px; padding: 4px 6px; font-size: 10px; cursor: pointer; margin-left: 6px;">✕</button>
+                </div>
+            `;
+
+            row.querySelector(".zh-ro-btn-top")?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (idx > 0) {
+                    const item = rackNodes.splice(idx, 1)[0];
+                    rackNodes.unshift(item);
+                    renderList();
+                }
+            });
+
+            row.querySelector(".zh-ro-btn-up")?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (idx > 0) {
+                    const item = rackNodes.splice(idx, 1)[0];
+                    rackNodes.splice(idx - 1, 0, item);
+                    renderList();
+                }
+            });
+
+            row.querySelector(".zh-ro-btn-down")?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (idx < rackNodes.length - 1) {
+                    const item = rackNodes.splice(idx, 1)[0];
+                    rackNodes.splice(idx + 1, 0, item);
+                    renderList();
+                }
+            });
+
+            row.querySelector(".zh-ro-btn-bot")?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (idx < rackNodes.length - 1) {
+                    const item = rackNodes.splice(idx, 1)[0];
+                    rackNodes.push(item);
+                    renderList();
+                }
+            });
+
+            row.querySelector(".zh-ro-btn-del")?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                detachNodeFromRack(node, canvas);
+                rackNodes = getRackNodes(rack);
+                renderList();
+            });
+
+            listContainer.appendChild(row);
+        });
+    }
+
+    renderList();
+
+    // Toolbar button listeners
+    toolbar.querySelector("#zh-ro-sort-az")?.addEventListener("click", () => {
+        rackNodes.sort((a, b) => {
+            const tA = (a.getTitle ? a.getTitle() : (a.title || a.type || "")).toLowerCase();
+            const tB = (b.getTitle ? b.getTitle() : (b.title || b.type || "")).toLowerCase();
+            return tA.localeCompare(tB);
+        });
+        renderList();
+    });
+
+    toolbar.querySelector("#zh-ro-sort-za")?.addEventListener("click", () => {
+        rackNodes.sort((a, b) => {
+            const tA = (a.getTitle ? a.getTitle() : (a.title || a.type || "")).toLowerCase();
+            const tB = (b.getTitle ? b.getTitle() : (b.title || b.type || "")).toLowerCase();
+            return tB.localeCompare(tA);
+        });
+        renderList();
+    });
+
+    toolbar.querySelector("#zh-ro-reverse")?.addEventListener("click", () => {
+        rackNodes.reverse();
+        renderList();
+    });
+
+    toolbar.querySelector("#zh-ro-clean")?.addEventListener("click", () => {
+        rackNodes = [...getRackNodes(rack)];
+        renderList();
+    });
+
+    // Footer with Save / Apply and Cancel
+    const footer = document.createElement("div");
+    footer.style.cssText = `
+        padding: 12px 18px; border-top: 1px solid #313244;
+        display: flex; justify-content: flex-end; gap: 10px;
+        background: #1e1e2e;
+    `;
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.style.cssText = "background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #cdd6f4; border-radius: 6px; padding: 6px 14px; font-size: 12px; cursor: pointer;";
+    cancelBtn.onclick = () => overlay.remove();
+
+    const applyBtn = document.createElement("button");
+    applyBtn.textContent = "✓ Apply Rack Order";
+    applyBtn.style.cssText = "background: #89b4fa; border: none; color: #11111b; font-weight: 700; border-radius: 6px; padding: 6px 16px; font-size: 12px; cursor: pointer; box-shadow: 0 2px 8px rgba(137, 180, 250, 0.4);";
+    applyBtn.onclick = () => {
+        applyRackOrder(rack, rackNodes, canvas);
+        overlay.remove();
+        showDockingToast(`🗄️ Applied new order for ${rackNodes.length} modules in ${rackTitle}`);
+    };
+
+    footer.appendChild(cancelBtn);
+    footer.appendChild(applyBtn);
+    dialog.appendChild(footer);
+
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
 }
 
 // ── Coordinate Converter (Graph Space ➔ Client Screen DOM Space) ─────────────
@@ -1022,6 +1501,12 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     const plateH = Math.max(18, titleH - 10);
     const plateY = -titleH + 5;
 
+    const isExecuting = isNodeActiveExecuting(node);
+    const th = getActiveTheme();
+    const glowColor = th.border_glow || "#00f0ff";
+    const now = (typeof performance !== "undefined") ? performance.now() : Date.now();
+    const pulse = isExecuting ? (0.5 + 0.5 * Math.sin(now / 180)) : 0;
+
     ctx.save();
 
     // ── 1. Recessed Rack Shelf Separator Channel (Between Slots) ───────────
@@ -1029,16 +1514,22 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     ctx.fillStyle = "#0b0c13";
     ctx.fillRect(0, 0, nodeW, 7);
 
-    // Subtle horizontal brushed metal divider rail
-    ctx.strokeStyle = "rgba(137, 180, 250, 0.22)";
-    ctx.lineWidth = 1;
+    // Subtle horizontal brushed metal divider rail (glowing under active module)
+    ctx.strokeStyle = isExecuting ? glowColor : "rgba(137, 180, 250, 0.22)";
+    ctx.lineWidth = isExecuting ? 1.5 : 1;
+    if (isExecuting) {
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = 6 * pulse;
+    }
     ctx.beginPath();
     ctx.moveTo(2, 3.5);
     ctx.lineTo(nodeW - 2, 3.5);
     ctx.stroke();
+    ctx.shadowBlur = 0;
 
     // Deep shadow groove under rail
     ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(2, 4.5);
     ctx.lineTo(nodeW - 2, 4.5);
@@ -1047,7 +1538,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     // Ventilation cooling slots in center of separator channel
     const ventW = 28;
     const ventStartX = (nodeW - ventW * 3) / 2;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
+    ctx.strokeStyle = isExecuting ? "rgba(0, 240, 255, 0.25)" : "rgba(255, 255, 255, 0.09)";
     ctx.lineWidth = 1.2;
     for (let i = 0; i < 3; i++) {
         const vx = ventStartX + i * ventW;
@@ -1058,11 +1549,19 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     }
 
     // ── 2. 1U Solid Chassis Faceplate Panel ────────────────────────────────
-    // Sleek brushed matte anodized panel background (100% opaque to block background text)
-    const grad = ctx.createLinearGradient(0, -titleH, 0, 0);
-    grad.addColorStop(0, "#222538");
-    grad.addColorStop(0.5, "#1a1c2a");
-    grad.addColorStop(1, "#141622");
+    // Electrified energized gradient when active, brushed matte anodized panel when idle
+    let grad;
+    if (isExecuting) {
+        grad = ctx.createLinearGradient(0, -titleH, 0, 0);
+        grad.addColorStop(0, "#1f2e4c");
+        grad.addColorStop(0.5, "#162238");
+        grad.addColorStop(1, "#10192a");
+    } else {
+        grad = ctx.createLinearGradient(0, -titleH, 0, 0);
+        grad.addColorStop(0, "#222538");
+        grad.addColorStop(0.5, "#1a1c2a");
+        grad.addColorStop(1, "#141622");
+    }
     ctx.fillStyle = grad;
 
     if (typeof ctx.roundRect === "function") {
@@ -1073,9 +1572,26 @@ function draw1URackModule(node, ctx, nodeW, rack) {
         ctx.fillRect(0, -titleH, nodeW, titleH);
     }
 
+    // High-intensity energized breathing glow aura around active rack module
+    if (isExecuting) {
+        ctx.save();
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = 14 + 10 * pulse;
+        ctx.strokeStyle = glowColor;
+        ctx.lineWidth = 2 + 1.2 * pulse;
+        if (typeof ctx.roundRect === "function") {
+            ctx.beginPath();
+            ctx.roundRect(-1, -titleH - 1, nodeW + 2, titleH + 2, 5);
+            ctx.stroke();
+        } else {
+            ctx.strokeRect(-1, -titleH - 1, nodeW + 2, titleH + 2);
+        }
+        ctx.restore();
+    }
+
     // Crisp metallic chassis outer bevel border
-    ctx.strokeStyle = "rgba(137, 180, 250, 0.32)";
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = isExecuting ? glowColor : "rgba(137, 180, 250, 0.32)";
+    ctx.lineWidth = isExecuting ? 1.6 : 1.2;
     if (typeof ctx.roundRect === "function") {
         ctx.beginPath();
         ctx.roundRect(0, -titleH, nodeW, titleH, 4);
@@ -1085,7 +1601,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     }
 
     // Top milled aluminum highlight edge
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+    ctx.strokeStyle = isExecuting ? "rgba(255, 255, 255, 0.35)" : "rgba(255, 255, 255, 0.18)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(2, -titleH + 1);
@@ -1101,7 +1617,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
 
     // ── 3. Left & Right 1U Rack Ears & Mounting Screws ─────────────────────
     // Seams at left & right rack mount brackets
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.strokeStyle = isExecuting ? "rgba(0, 240, 255, 0.2)" : "rgba(255, 255, 255, 0.08)";
     ctx.beginPath();
     ctx.moveTo(12, -titleH + 2);
     ctx.lineTo(12, -2);
@@ -1110,7 +1626,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     ctx.stroke();
 
     // Left Rack Ear Screw
-    ctx.fillStyle = "#282a3c";
+    ctx.fillStyle = isExecuting ? "#24324c" : "#282a3c";
     ctx.beginPath();
     ctx.arc(6, midY, 3.5, 0, Math.PI * 2);
     ctx.fill();
@@ -1118,7 +1634,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     ctx.beginPath();
     ctx.arc(6, midY, 2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = "rgba(137, 180, 250, 0.5)";
+    ctx.strokeStyle = isExecuting ? glowColor : "rgba(137, 180, 250, 0.5)";
     ctx.lineWidth = 0.8;
     ctx.beginPath();
     ctx.moveTo(4.5, midY); ctx.lineTo(7.5, midY);
@@ -1126,7 +1642,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     ctx.stroke();
 
     // Right Rack Ear Screw
-    ctx.fillStyle = "#282a3c";
+    ctx.fillStyle = isExecuting ? "#24324c" : "#282a3c";
     ctx.beginPath();
     ctx.arc(nodeW - 6, midY, 3.5, 0, Math.PI * 2);
     ctx.fill();
@@ -1134,7 +1650,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     ctx.beginPath();
     ctx.arc(nodeW - 6, midY, 2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = "rgba(137, 180, 250, 0.5)";
+    ctx.strokeStyle = isExecuting ? glowColor : "rgba(137, 180, 250, 0.5)";
     ctx.lineWidth = 0.8;
     ctx.beginPath();
     ctx.moveTo(nodeW - 7.5, midY); ctx.lineTo(nodeW - 4.5, midY);
@@ -1148,7 +1664,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
         const hasConnectedInput = node.inputs.some((i) => i && i.link != null);
         const inputCount = node.inputs.length;
 
-        ctx.fillStyle = "#12131e";
+        ctx.fillStyle = isExecuting ? "#0e1526" : "#12131e";
         if (typeof ctx.roundRect === "function") {
             ctx.beginPath();
             ctx.roundRect(inPlateX, plateY, plateW, plateH, 4);
@@ -1159,9 +1675,9 @@ function draw1URackModule(node, ctx, nodeW, rack) {
 
         ctx.strokeStyle = hasConnectedInput ? "#00f0ff" : "rgba(137, 180, 250, 0.4)";
         ctx.lineWidth = 1.2;
-        if (hasConnectedInput) {
-            ctx.shadowColor = "#00f0ff";
-            ctx.shadowBlur = 6;
+        if (hasConnectedInput || isExecuting) {
+            ctx.shadowColor = hasConnectedInput ? "#00f0ff" : glowColor;
+            ctx.shadowBlur = (isExecuting && hasConnectedInput) ? (8 + 4 * pulse) : 6;
         }
         if (typeof ctx.roundRect === "function") {
             ctx.beginPath();
@@ -1219,7 +1735,7 @@ function draw1URackModule(node, ctx, nodeW, rack) {
         const hasConnectedOutput = node.outputs.some((o) => o && o.links && o.links.length > 0);
         const outputCount = node.outputs.length;
 
-        ctx.fillStyle = "#12131e";
+        ctx.fillStyle = isExecuting ? "#0e1526" : "#12131e";
         if (typeof ctx.roundRect === "function") {
             ctx.beginPath();
             ctx.roundRect(outPlateX, plateY, plateW, plateH, 4);
@@ -1230,9 +1746,9 @@ function draw1URackModule(node, ctx, nodeW, rack) {
 
         ctx.strokeStyle = hasConnectedOutput ? "#cba6f7" : "rgba(137, 180, 250, 0.4)";
         ctx.lineWidth = 1.2;
-        if (hasConnectedOutput) {
-            ctx.shadowColor = "#cba6f7";
-            ctx.shadowBlur = 6;
+        if (hasConnectedOutput || isExecuting) {
+            ctx.shadowColor = hasConnectedOutput ? "#cba6f7" : glowColor;
+            ctx.shadowBlur = (isExecuting && hasConnectedOutput) ? (8 + 4 * pulse) : 6;
         }
         if (typeof ctx.roundRect === "function") {
             ctx.beginPath();
@@ -1309,24 +1825,67 @@ function draw1URackModule(node, ctx, nodeW, rack) {
     const titleCenterX = nodeW / 2;
 
     // Jewel Status LED next to title
-    const jewelColor = (node.color && node.color !== "#222" && node.color !== "#333" && !node.color.startsWith("#1") && !node.color.startsWith("#2"))
-        ? node.color
-        : "#89b4fa";
+    let jewelColor = isExecuting
+        ? (th.accent_color || "#00f0ff")
+        : ((node.color && node.color !== "#222" && node.color !== "#333" && !node.color.startsWith("#1") && !node.color.startsWith("#2"))
+            ? node.color
+            : "#89b4fa");
     const jewelX = titleCenterX - titleW / 2 - 10;
     ctx.fillStyle = jewelColor;
     ctx.shadowColor = jewelColor;
-    ctx.shadowBlur = 6;
+    ctx.shadowBlur = isExecuting ? (14 + 10 * pulse) : 6;
     ctx.beginPath();
-    ctx.arc(jewelX, midY, 2.5, 0, Math.PI * 2);
+    ctx.arc(jewelX, midY, isExecuting ? (3.5 + 1.2 * pulse) : 2.5, 0, Math.PI * 2);
     ctx.fill();
+    if (isExecuting) {
+        ctx.fillStyle = "#ffffff";
+        ctx.shadowBlur = 4;
+        ctx.beginPath();
+        ctx.arc(jewelX, midY, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+    }
     ctx.shadowBlur = 0;
 
-    // Razor-sharp bright off-white text with rich shadow
-    ctx.shadowColor = "rgba(0, 0, 0, 0.95)";
-    ctx.shadowBlur = 5;
-    ctx.shadowOffsetY = 1;
-    ctx.fillStyle = "#ffffff";
+    // Razor-sharp bright off-white text with rich shadow (pulsing glow when executing)
+    if (isExecuting) {
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = 8 + 6 * pulse;
+        ctx.shadowOffsetY = 0;
+        ctx.fillStyle = "#ffffff";
+    } else {
+        ctx.shadowColor = "rgba(0, 0, 0, 0.95)";
+        ctx.shadowBlur = 5;
+        ctx.shadowOffsetY = 1;
+        ctx.fillStyle = "#ffffff";
+    }
     ctx.fillText(displayTitle, titleCenterX + 4, midY);
+
+    if (isExecuting) {
+        const badgeText = "⚡ RUNNING";
+        ctx.font = "bold 9px monospace, sans-serif";
+        const bW = ctx.measureText(badgeText).width;
+        const bX = titleCenterX + titleW / 2 + 14;
+        if (bX + bW + 4 < outPlateX - 6) {
+            ctx.fillStyle = `rgba(0, 240, 255, ${0.15 + 0.15 * pulse})`;
+            ctx.strokeStyle = glowColor;
+            ctx.lineWidth = 1;
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = 6 * pulse;
+            if (typeof ctx.roundRect === "function") {
+                ctx.beginPath();
+                ctx.roundRect(bX, midY - 7, bW + 8, 14, 3);
+                ctx.fill();
+                ctx.stroke();
+            } else {
+                ctx.fillRect(bX, midY - 7, bW + 8, 14);
+                ctx.strokeRect(bX, midY - 7, bW + 8, 14);
+            }
+            ctx.fillStyle = "#ffffff";
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = 4;
+            ctx.fillText(badgeText, bX + bW / 2 + 4, midY);
+        }
+    }
     ctx.restore();
 
     ctx.restore();
@@ -1337,6 +1896,8 @@ function drawCollapsedNodeJackPorts(node, ctx) {
     const inRack = findRackContainingNode(node);
     if (inRack) return; // Handled exclusively by draw1URackModule
 
+    const isExecuting = isNodeActiveExecuting(node);
+
     const titleH = (typeof LiteGraph !== "undefined" && LiteGraph.NODE_TITLE_HEIGHT) || 30;
     const nodeW = node._collapsed_width || (node.size ? node.size[0] : 180);
     const midY = -titleH * 0.5;
@@ -1344,6 +1905,28 @@ function drawCollapsedNodeJackPorts(node, ctx) {
     const plateY = -titleH + 5;
 
     ctx.save();
+
+    // Active execution breathing glow on standalone minimized node
+    if (isExecuting) {
+        const th = getActiveTheme();
+        const glowColor = th.border_glow || "#00f0ff";
+        const now = (typeof performance !== "undefined") ? performance.now() : Date.now();
+        const pulse = 0.5 + 0.5 * Math.sin(now / 200);
+
+        ctx.save();
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = 14 + 10 * pulse;
+        ctx.strokeStyle = glowColor;
+        ctx.lineWidth = 2.5 + pulse;
+        if (typeof ctx.roundRect === "function") {
+            ctx.beginPath();
+            ctx.roundRect(-2, -titleH - 2, nodeW + 4, titleH + 4, 8);
+            ctx.stroke();
+        } else {
+            ctx.strokeRect(-2, -titleH - 2, nodeW + 4, titleH + 4);
+        }
+        ctx.restore();
+    }
 
     // ── 1. Left Input Jack Module ──────────────────────────────────────────
     if (node.inputs && node.inputs.length > 0) {
@@ -1613,15 +2196,31 @@ function drawEquipmentRackChassis(group, ctx, canvas) {
         const h = Number(group.size?.[1] ?? (group._size?.[1] ?? 240));
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return;
 
+        const nodesInRack = getRackNodes(group);
+        const uCount = nodesInRack.length;
+        const activeNode = nodesInRack.find(isNodeActiveExecuting);
+        const hasActiveModule = Boolean(activeNode);
+
+        const th = getActiveTheme();
+        const glowColor = th.border_glow || "#00f0ff";
+        const now = (typeof performance !== "undefined") ? performance.now() : Date.now();
+        const pulse = hasActiveModule ? (0.5 + 0.5 * Math.sin(now / 180)) : 0;
+
         ctx.save();
 
         // 1. Chassis Outer Shadow
-        ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
-        ctx.shadowBlur = 18;
-        ctx.shadowOffsetY = 6;
+        if (hasActiveModule) {
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = 18 + 12 * pulse;
+            ctx.shadowOffsetY = 6;
+        } else {
+            ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
+            ctx.shadowBlur = 18;
+            ctx.shadowOffsetY = 6;
+        }
 
         // 2. Chassis Background (Dark Matte Metallic)
-        ctx.fillStyle = "rgba(18, 19, 28, 0.96)";
+        ctx.fillStyle = hasActiveModule ? "rgba(17, 21, 34, 0.98)" : "rgba(18, 19, 28, 0.96)";
         if (typeof ctx.roundRect === "function") {
             ctx.beginPath();
             ctx.roundRect(x, y, w, h, 10);
@@ -1634,8 +2233,8 @@ function drawEquipmentRackChassis(group, ctx, canvas) {
         ctx.shadowOffsetY = 0;
 
         // 3. Chassis Bevel Border
-        ctx.strokeStyle = "rgba(137, 180, 250, 0.35)";
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = hasActiveModule ? glowColor : "rgba(137, 180, 250, 0.35)";
+        ctx.lineWidth = hasActiveModule ? (2 + pulse) : 1.5;
         if (typeof ctx.roundRect === "function") {
             ctx.beginPath();
             ctx.roundRect(x, y, w, h, 10);
@@ -1651,7 +2250,7 @@ function drawEquipmentRackChassis(group, ctx, canvas) {
         ctx.fillRect(x + w - railW - 1, y + 1, railW, h - 2);
 
         // Rail Divider Lines
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+        ctx.strokeStyle = hasActiveModule ? "rgba(0, 240, 255, 0.3)" : "rgba(255, 255, 255, 0.12)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(x + railW + 1, y + 1);
@@ -1697,24 +2296,32 @@ function drawEquipmentRackChassis(group, ctx, canvas) {
 
         // 5. Header Bar (Tactile Faceplate)
         const headerH = 34;
-        ctx.fillStyle = "rgba(26, 28, 42, 0.98)";
+        ctx.fillStyle = hasActiveModule ? "rgba(22, 32, 54, 0.98)" : "rgba(26, 28, 42, 0.98)";
         ctx.fillRect(x + railW + 1, y + 1, w - 2 * railW - 2, headerH);
 
-        ctx.strokeStyle = "rgba(137, 180, 250, 0.22)";
+        ctx.strokeStyle = hasActiveModule ? glowColor : "rgba(137, 180, 250, 0.22)";
         ctx.beginPath();
         ctx.moveTo(x + 1, y + headerH);
         ctx.lineTo(x + w - 1, y + headerH);
         ctx.stroke();
 
-        // 6. LED Power Dot (Teal / Neon)
+        // 6. LED Power Dot (Pulsing high-intensity strobe when active)
         const ledX = x + railW + 14;
         const ledY = y + headerH / 2 + 1;
-        ctx.fillStyle = "#00f0ff";
-        ctx.shadowColor = "#00f0ff";
-        ctx.shadowBlur = 8;
+        const ledColor = hasActiveModule ? "#50fa7b" : "#00f0ff";
+        ctx.fillStyle = ledColor;
+        ctx.shadowColor = ledColor;
+        ctx.shadowBlur = hasActiveModule ? (16 + 12 * pulse) : 8;
         ctx.beginPath();
-        ctx.arc(ledX, ledY, 3.5, 0, Math.PI * 2);
+        ctx.arc(ledX, ledY, hasActiveModule ? (4 + 1.2 * pulse) : 3.5, 0, Math.PI * 2);
         ctx.fill();
+        if (hasActiveModule) {
+            ctx.fillStyle = "#ffffff";
+            ctx.shadowBlur = 4;
+            ctx.beginPath();
+            ctx.arc(ledX, ledY, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+        }
         ctx.shadowBlur = 0;
 
         // 7. Rack Title Text
@@ -1722,14 +2329,23 @@ function drawEquipmentRackChassis(group, ctx, canvas) {
         ctx.fillStyle = "#cdd6f4";
         ctx.fillText(group.title || "EQUIPMENT RACK", ledX + 12, ledY + 4);
 
-        // 8. Units count badge
-        const nodesInRack = getRackNodes(group);
-        const uCount = nodesInRack.length;
-        const badgeText = uCount > 0 ? `[ ${uCount}U • ${uCount} MODULES ]` : "[ EMPTY RACK ]";
-        ctx.font = "10px monospace, sans-serif";
-        ctx.fillStyle = uCount > 0 ? "rgba(137, 220, 235, 0.85)" : "rgba(108, 112, 134, 0.8)";
+        // 8. Units count / Live Active execution badge
+        let badgeText;
+        if (hasActiveModule) {
+            const activeTitle = (activeNode.getTitle ? activeNode.getTitle() : (activeNode.title || activeNode.type)) || "MODULE";
+            badgeText = `[ ⚡ ACTIVE: ${String(activeTitle).toUpperCase().slice(0, 18)} ]`;
+        } else {
+            badgeText = uCount > 0 ? `[ ${uCount}U • ${uCount} MODULES ]` : "[ EMPTY RACK ]";
+        }
+        ctx.font = "bold 10px monospace, sans-serif";
+        ctx.fillStyle = hasActiveModule ? (th.accent_color || "#00f0ff") : (uCount > 0 ? "rgba(137, 220, 235, 0.85)" : "rgba(108, 112, 134, 0.8)");
+        if (hasActiveModule) {
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = 8 + 6 * pulse;
+        }
         const badgeW = ctx.measureText(badgeText).width;
         ctx.fillText(badgeText, x + w - railW - badgeW - 12, ledY + 4);
+        ctx.shadowBlur = 0;
 
         // 9. Watermark if empty
         if (uCount === 0) {
@@ -1739,6 +2355,44 @@ function drawEquipmentRackChassis(group, ctx, canvas) {
             const hintW = ctx.measureText(hint).width;
             ctx.fillText(hint, x + (w - hintW) / 2, y + h / 2 + 6);
         }
+
+        // 10. Bottom Vertical Resize Grip Bar (Tactile Center Chin)
+        const gripW = Math.min(100, Math.max(48, w * 0.28));
+        const gripX = x + (w - gripW) / 2;
+        const gripY = y + h - 5;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+        if (typeof ctx.roundRect === "function") {
+            ctx.beginPath();
+            ctx.roundRect(gripX, gripY - 2, gripW, 5, 2);
+            ctx.fill();
+        }
+        ctx.strokeStyle = hasActiveModule ? "rgba(0, 240, 255, 0.55)" : "rgba(205, 214, 244, 0.45)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(gripX + 6, gripY - 1);
+        ctx.lineTo(gripX + gripW - 6, gripY - 1);
+        ctx.moveTo(gripX + 12, gripY + 2);
+        ctx.lineTo(gripX + gripW - 12, gripY + 2);
+        ctx.stroke();
+
+        // 11. Bottom-Right Corner Resize Bracket (Knurled Metal Triangle)
+        const crSize = 18;
+        ctx.fillStyle = hasActiveModule ? "rgba(0, 240, 255, 0.22)" : "rgba(137, 180, 250, 0.2)";
+        ctx.beginPath();
+        ctx.moveTo(x + w - 1, y + h - crSize);
+        ctx.lineTo(x + w - 1, y + h - 1);
+        ctx.lineTo(x + w - crSize, y + h - 1);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = hasActiveModule ? (th.accent_color || "#00f0ff") : "rgba(205, 214, 244, 0.7)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(x + w - 12, y + h - 2);
+        ctx.lineTo(x + w - 2, y + h - 12);
+        ctx.moveTo(x + w - 7, y + h - 2);
+        ctx.lineTo(x + w - 2, y + h - 7);
+        ctx.stroke();
 
         ctx.restore();
     } catch (err) {
@@ -1778,9 +2432,7 @@ function setupClassicCanvasDecorator() {
             GC.prototype.recomputeInsideNodes = function () {
                 if (isEquipmentRackGroup(this)) {
                     // Equipment Rack: strictly contains ONLY collapsed nodes assigned to THIS rack
-                    this._nodes = (this.graph?._nodes || []).filter((n) => (
-                        n && n.flags?.collapsed && n._equipment_rack === this
-                    ));
+                    this._nodes = getRackNodes(this);
                     return;
                 }
                 // Normal groups: compute normally, but never drag or steal nodes belonging to an equipment rack
@@ -1797,18 +2449,24 @@ function setupClassicCanvasDecorator() {
                 if (isEquipmentRackGroup(this)) {
                     this.pos[0] += deltax;
                     this.pos[1] += deltay;
-                    if (!ignore_nodes && this.graph?._nodes) {
-                        const railX = this.pos[0] + 16;
-                        for (const n of this.graph._nodes) {
-                            if (n && n.flags?.collapsed && n._equipment_rack === this && n.pos) {
-                                n.pos[0] = railX;
-                                n.pos[1] += deltay;
-                            }
-                        }
-                    }
+                    syncRackNodes(this);
                     return;
                 }
                 return origMove ? origMove.apply(this, arguments) : undefined;
+            };
+
+            const origIsPointInCorner = GC.prototype.isPointInCorner;
+            GC.prototype.isPointInCorner = function (x, y) {
+                if (isEquipmentRackGroup(this) && this.pos && this.size) {
+                    const gx = this.pos[0];
+                    const gy = this.pos[1];
+                    const gw = this.size[0];
+                    const gh = this.size[1];
+                    if (x >= gx + gw - 26 && x <= gx + gw + 8 && y >= gy + gh - 26 && y <= gy + gh + 8) {
+                        return true;
+                    }
+                }
+                return origIsPointInCorner ? origIsPointInCorner.apply(this, arguments) : false;
             };
         }
     }
@@ -1850,6 +2508,20 @@ function setupClassicCanvasDecorator() {
                             this._collapsed_width = innerW;
                             this.size[0] = innerW;
                         }
+                    } else {
+                        const rack = findRackContainingNode(this);
+                        if (rack) {
+                            delete this._equipment_rack;
+                            this._in_equipment_rack = false;
+                            delete this._rack_slot;
+                            delete this._is_unlatched_from_rack;
+                            this._collapsed_width = null;
+                            if (rack.pos && rack.size && this.pos) {
+                                this.pos[0] = rack.pos[0] + rack.size[0] + 30;
+                            }
+                            compactRackNodes(rack, app.canvas);
+                            showDockingToast(`🗄️ Unseated "${this.title || this.type}" from Rack (Expanded)`);
+                        }
                     }
                     return res;
                 };
@@ -1862,29 +2534,11 @@ function setupClassicCanvasDecorator() {
         sanitizeGraphGroups(this.graph);
         const { ctx, canvas } = resolveCanvasAndCtx(arg1, arg2);
 
-        // Dynamically fit all slotted collapsed nodes to rack width & rail positions
-        if (this.graph?._groups && this.graph?._nodes) {
+        // Mechanically anchor and lock all slotted collapsed nodes to rack rails
+        if (this.graph?._groups) {
             for (const g of this.graph._groups) {
                 if (isEquipmentRackGroup(g) && g.size && g.pos) {
-                    const gx = g.pos[0];
-                    const gy = g.pos[1];
-                    const gw = g.size[0];
-                    const gh = g.size[1];
-                    const railX = gx + 16;
-                    const innerW = Math.max(220, gw - 32);
-
-                    for (const n of this.graph._nodes) {
-                        if (!n || !n.flags?.collapsed || !n.pos) continue;
-                        if (n._equipment_rack === g) {
-                            const isDraggingNode = (_lastDragPrimary === n) || (this.selected_nodes && this.selected_nodes[n.id]);
-                            if (!isDraggingNode) {
-                                n.pos[0] = railX;
-                            }
-                            n._collapsed_width = innerW;
-                            n.size[0] = innerW;
-                            n._in_equipment_rack = true;
-                        }
-                    }
+                    syncRackNodes(g, _lastDragPrimary);
                 }
             }
         }
@@ -1910,10 +2564,20 @@ function setupClassicCanvasDecorator() {
                 const innerW = Math.max(220, rack.size[0] - 32);
                 node._collapsed_width = innerW;
                 node.size[0] = innerW;
+                if (!node._is_unlatched_from_rack && rack.pos) {
+                    node.pos[0] = rack.pos[0] + 16;
+                    if (node !== _lastDragPrimary && typeof node._rack_slot === "number") {
+                        node.pos[1] = rack.pos[1] + 74 + node._rack_slot * 38;
+                    }
+                }
                 draw1URackModule(node, ctx, innerW, rack);
                 return;
             }
-            return origDrawNodeCollapsed ? origDrawNodeCollapsed.apply(this, arguments) : undefined;
+            const res = origDrawNodeCollapsed ? origDrawNodeCollapsed.apply(this, arguments) : undefined;
+            if (_themeEnabled && node && node.flags?.collapsed && ctx) {
+                drawCollapsedNodeJackPorts(node, ctx);
+            }
+            return res;
         };
     }
 
@@ -1928,9 +2592,11 @@ function setupClassicCanvasDecorator() {
                 const innerW = Math.max(220, rack.size[0] - 32);
                 node._collapsed_width = innerW;
                 node.size[0] = innerW;
-                const isDraggingNode = (_lastDragPrimary === node) || (this.selected_nodes && this.selected_nodes[node.id]);
-                if (!isDraggingNode) {
+                if (!node._is_unlatched_from_rack && rack.pos) {
                     node.pos[0] = rack.pos[0] + 16;
+                    if (node !== _lastDragPrimary && typeof node._rack_slot === "number") {
+                        node.pos[1] = rack.pos[1] + 74 + node._rack_slot * 38;
+                    }
                 }
                 draw1URackModule(node, ctx, innerW, rack);
                 return;
@@ -1983,11 +2649,7 @@ function setupClassicCanvasDecorator() {
             }
 
             // 2. Active Execution Breathing Glow Pulse on Classic Canvas
-            const isExecuting = (
-                (app.runningNodeId != null && String(app.runningNodeId) === String(node.id)) ||
-                (app.graph?._current_node && String(app.graph._current_node.id) === String(node.id)) ||
-                node.executing === true
-            );
+            const isExecuting = isNodeActiveExecuting(node);
 
             if (isExecuting) {
                 const now = (typeof performance !== "undefined") ? performance.now() : Date.now();
@@ -2144,6 +2806,30 @@ function setupClassicCanvasDecorator() {
         if (group && isEquipmentRackGroup(group)) {
             options.push(null);
             options.push({
+                content: "📋 Arrange Rack Modules...",
+                callback: () => {
+                    openRackOrganizerModal(group, this);
+                }
+            });
+            options.push({
+                content: "🔤 Sort Modules (A to Z)",
+                callback: () => {
+                    sortRackNodesAlphabetical(group, false, this);
+                }
+            });
+            options.push({
+                content: "🔤 Sort Modules (Z to A)",
+                callback: () => {
+                    sortRackNodesAlphabetical(group, true, this);
+                }
+            });
+            options.push({
+                content: "🔄 Reverse Module Order",
+                callback: () => {
+                    reverseRackNodes(group, this);
+                }
+            });
+            options.push({
                 content: "🗄️ Clean & Re-slot Rack",
                 callback: () => {
                     compactRackNodes(group, this);
@@ -2158,6 +2844,68 @@ function setupClassicCanvasDecorator() {
                         detachNodeFromRack(n, this);
                     }
                     showDockingToast(`🗄️ Detached all nodes from ${group.title || "Equipment Rack"}`);
+                }
+            });
+            options.push(null);
+            options.push({
+                content: "↕️ Compact Height to Fit Modules",
+                callback: () => {
+                    const nodes = getRackNodes(group);
+                    const fitH = Math.max(100, 74 + nodes.length * 38 + 14);
+                    group.size[1] = fitH;
+                    syncRackNodes(group);
+                    this.setDirty(true, true);
+                    showDockingToast(`↕️ Compacted ${group.title || "Rack"} height to ${fitH}px`);
+                }
+            });
+            options.push({
+                content: "📐 Set Rack Dimensions...",
+                callback: () => {
+                    const curW = Math.round(group.size[0] || 320);
+                    const curH = Math.round(group.size[1] || 240);
+                    const input = prompt("Enter Rack Dimensions (Width x Height) in pixels:", `${curW}x${curH}`);
+                    if (!input) return;
+                    const parts = input.toLowerCase().split(/[x,\s]+/).map((v) => parseInt(v.trim(), 10)).filter(Number.isFinite);
+                    if (parts.length >= 2) {
+                        const nodes = getRackNodes(group);
+                        const minH = Math.max(100, 74 + nodes.length * 38 + 14);
+                        group.size[0] = Math.max(260, parts[0]);
+                        group.size[1] = Math.max(minH, parts[1]);
+                        syncRackNodes(group);
+                        this.setDirty(true, true);
+                        showDockingToast(`📐 Rack resized to ${group.size[0]} × ${group.size[1]}px`);
+                    } else if (parts.length === 1) {
+                        const nodes = getRackNodes(group);
+                        const minH = Math.max(100, 74 + nodes.length * 38 + 14);
+                        group.size[1] = Math.max(minH, parts[0]);
+                        syncRackNodes(group);
+                        this.setDirty(true, true);
+                        showDockingToast(`📐 Rack height set to ${group.size[1]}px`);
+                    }
+                }
+            });
+            options.push({
+                content: "📏 Set Height: 4U Compact (240px)",
+                callback: () => {
+                    setRackHeight(group, 240, this);
+                }
+            });
+            options.push({
+                content: "📏 Set Height: 8U Standard (390px)",
+                callback: () => {
+                    setRackHeight(group, 390, this);
+                }
+            });
+            options.push({
+                content: "📏 Set Height: 12U Extended (545px)",
+                callback: () => {
+                    setRackHeight(group, 545, this);
+                }
+            });
+            options.push({
+                content: "📏 Set Height: 16U Studio (700px)",
+                callback: () => {
+                    setRackHeight(group, 700, this);
                 }
             });
         }
@@ -2179,6 +2927,48 @@ function setupClassicCanvasDecorator() {
         if (node.flags?.collapsed) {
             const inRack = findRackContainingNode(node);
             if (inRack) {
+                const rackNodes = getRackNodes(inRack);
+                const curIdx = rackNodes.indexOf(node);
+                const total = rackNodes.length;
+
+                options.push({
+                    content: "🗄️ Rack Ordering...",
+                    has_submenu: true,
+                    callback: () => {},
+                    submenu: {
+                        options: [
+                            {
+                                content: `⬆️ Move Up in Rack${curIdx > 0 ? "" : " (Top)"}`,
+                                disabled: curIdx <= 0,
+                                callback: () => moveNodeInRack(inRack, node, -1, this)
+                            },
+                            {
+                                content: `⬇️ Move Down in Rack${curIdx < total - 1 ? "" : " (Bottom)"}`,
+                                disabled: curIdx >= total - 1,
+                                callback: () => moveNodeInRack(inRack, node, 1, this)
+                            },
+                            {
+                                content: "🔝 Move to Top of Rack",
+                                disabled: curIdx <= 0,
+                                callback: () => moveNodeToRackExtreme(inRack, node, "top", this)
+                            },
+                            {
+                                content: "🔚 Move to Bottom of Rack",
+                                disabled: curIdx >= total - 1,
+                                callback: () => moveNodeToRackExtreme(inRack, node, "bottom", this)
+                            },
+                            {
+                                content: "🔢 Set Slot Number...",
+                                callback: () => promptSetNodeSlot(inRack, node, this)
+                            },
+                            {
+                                content: "📋 Open Rack Organizer...",
+                                callback: () => openRackOrganizerModal(inRack, this)
+                            }
+                        ]
+                    }
+                });
+
                 options.push({
                     content: "🗄️ Detach from Equipment Rack",
                     callback: () => {
@@ -2618,14 +3408,57 @@ function setupNodeEdgeDocking() {
         _lastDragPrimary = null;
         _lastPrimaryPos = null;
 
+        // Detect click on Equipment Rack resize handles (corner or bottom edge chin)
+        if ((e.buttons & 1) === 1 && this.graph?._groups) {
+            const mx = this.graph_mouse[0];
+            const my = this.graph_mouse[1];
+            const cNode = findCollapsedNodeUnderPoint(this.graph, mx, my);
+            if (!cNode) {
+                for (let i = this.graph._groups.length - 1; i >= 0; i--) {
+                    const g = this.graph._groups[i];
+                    if (!isEquipmentRackGroup(g) || !g.pos || !g.size) continue;
+                    const gx = g.pos[0];
+                    const gy = g.pos[1];
+                    const gw = g.size[0];
+                    const gh = g.size[1];
+
+                    // 1. Bottom-Right Corner (24x24px)
+                    if (mx >= gx + gw - 24 && mx <= gx + gw + 4 && my >= gy + gh - 24 && my <= gy + gh + 4) {
+                        _rackResizing = { rack: g, mode: "corner", startW: gw, startH: gh, startX: gx, startY: gy, startMouseX: mx, startMouseY: my };
+                        this.selected_group = null;
+                        this.resizing_group = g;
+                        _lastDragPrimary = null;
+                        _draggedNodeFromRack = null;
+                        break;
+                    }
+
+                    // 2. Bottom Edge Chin (pure vertical resize! Height only)
+                    if (mx >= gx + 20 && mx <= gx + gw - 24 && my >= gy + gh - 12 && my <= gy + gh + 6) {
+                        _rackResizing = { rack: g, mode: "bottom", startW: gw, startH: gh, startX: gx, startY: gy, startMouseX: mx, startMouseY: my };
+                        this.selected_group = null;
+                        this.resizing_group = g;
+                        _lastDragPrimary = null;
+                        _draggedNodeFromRack = null;
+                        break;
+                    }
+                }
+            }
+        }
+
         if (this.selected_group) {
             _draggedNodeFromRack = null;
             _lastDragPrimary = null;
+            if (isEquipmentRackGroup(this.selected_group)) {
+                syncRackNodes(this.selected_group);
+            }
         } else {
+            const cNode = findCollapsedNodeUnderPoint(this.graph, this.graph_mouse[0], this.graph_mouse[1]);
             const draggedNodes = Object.values(this.selected_nodes || {});
-            const primary = draggedNodes[0] || this.current_node;
+            const primary = cNode || draggedNodes[0] || this.current_node;
             if (primary && primary.flags?.collapsed) {
                 _draggedNodeFromRack = findRackContainingNode(primary);
+                _lastDragPrimary = primary;
+                primary._is_unlatched_from_rack = false;
             } else {
                 _draggedNodeFromRack = null;
             }
@@ -2727,6 +3560,66 @@ function setupNodeEdgeDocking() {
     // 1. Process Mouse Move for Magnetic Edge Snapping & Sticky Dragging
     const origProcessMouseMove = LGraphCanvas.prototype.processMouseMove;
     LGraphCanvas.prototype.processMouseMove = function (e) {
+        // Equipment Rack interactive corner & bottom chin resizing
+        if (_rackResizing) {
+            if ((e.buttons & 1) !== 1) {
+                const r = _rackResizing.rack;
+                _rackResizing = null;
+                if (r) syncRackNodes(r);
+                this.setDirty(true, true);
+            } else {
+                const res = origProcessMouseMove ? origProcessMouseMove.apply(this, arguments) : undefined;
+                const { rack, mode, startW, startH, startMouseX, startMouseY } = _rackResizing;
+                const mx = this.graph_mouse[0];
+                const my = this.graph_mouse[1];
+                const nodes = getRackNodes(rack);
+                const slotPitch = 38;
+                const minH = Math.max(100, 74 + nodes.length * slotPitch + 14);
+                const minW = 280;
+
+                if (mode === "bottom" || mode === "corner") {
+                    const newH = Math.max(minH, Math.round(startH + (my - startMouseY)));
+                    rack.size[1] = newH;
+                }
+                if (mode === "corner") {
+                    const newW = Math.max(minW, Math.round(startW + (mx - startMouseX)));
+                    rack.size[0] = newW;
+                }
+                syncRackNodes(rack);
+                this.setDirty(true, true);
+                return res;
+            }
+        }
+
+        // Equipment Rack resize cursor hints on hover
+        if ((e.buttons & 1) === 0 && this.graph?._groups && !this.dragging_canvas) {
+            const mx = this.graph_mouse[0];
+            const my = this.graph_mouse[1];
+            let rackCursor = null;
+            for (let i = this.graph._groups.length - 1; i >= 0; i--) {
+                const g = this.graph._groups[i];
+                if (!isEquipmentRackGroup(g) || !g.pos || !g.size) continue;
+                const gx = g.pos[0];
+                const gy = g.pos[1];
+                const gw = g.size[0];
+                const gh = g.size[1];
+
+                if (mx >= gx + gw - 24 && mx <= gx + gw + 4 && my >= gy + gh - 24 && my <= gy + gh + 4) {
+                    rackCursor = "nwse-resize";
+                    break;
+                }
+                if (mx >= gx + 20 && mx <= gx + gw - 24 && my >= gy + gh - 12 && my <= gy + gh + 6) {
+                    rackCursor = "ns-resize";
+                    break;
+                }
+            }
+            if (rackCursor && this.canvas) {
+                this.canvas.style.cursor = rackCursor;
+            } else if (this.canvas && (this.canvas.style.cursor === "nwse-resize" || this.canvas.style.cursor === "ns-resize")) {
+                this.canvas.style.cursor = "default";
+            }
+        }
+
         // Mini Patchbay Hover & Wire Tracking (runs unconditionally)
         if (_activePatchbay) {
             const pb = _activePatchbay;
@@ -2819,15 +3712,22 @@ function setupNodeEdgeDocking() {
             _dragCluster.clear();
             _clusterOffsets = new Map();
 
+            const group = this.selected_group;
+            if (isEquipmentRackGroup(group)) {
+                syncRackNodes(group);
+            }
+
             if (e.altKey || _dockingMode === "off") {
                 if (_activeSnapGuides.length > 0) {
                     _activeSnapGuides = [];
                     this.setDirty(true, true);
                 }
+                if (isEquipmentRackGroup(group)) {
+                    syncRackNodes(group);
+                }
                 return res;
             }
 
-            const group = this.selected_group;
             if (!group.pos || !group.size) return res;
 
             const pBounds = getGroupVisualBounds(group);
@@ -2997,6 +3897,9 @@ function setupNodeEdgeDocking() {
             if (moveDeltaX !== 0 || moveDeltaY !== 0) {
                 group.move(moveDeltaX, moveDeltaY);
             }
+            if (isEquipmentRackGroup(group)) {
+                syncRackNodes(group);
+            }
             if (moveDeltaX !== 0 && snapGuideX) newGuides.push(snapGuideX);
             if (moveDeltaY !== 0 && snapGuideY) newGuides.push(snapGuideY);
 
@@ -3014,24 +3917,76 @@ function setupNodeEdgeDocking() {
             return res;
         }
 
-        // Equipment Rack drag-and-snap preview for collapsed nodes
+        // ── Equipment Rack Module Sliding & External Snap Preview ─────────
         if (primary.flags?.collapsed) {
-            const hRack = findRackUnderPoint(primary.pos[0] + (primary.size[0] || 80) / 2, primary.pos[1] - 15);
-            if (hRack) {
-                const railX = hRack.pos[0] + 16;
-                const innerW = Math.max(220, hRack.size[0] - 32);
-                const currentRackNodes = (hRack._nodes || []).filter((n) => n && n.flags?.collapsed && n !== primary);
-                const slotIdx = Math.max(0, Math.min(currentRackNodes.length, Math.round((primary.pos[1] - (hRack.pos[1] + 74)) / 38)));
-                const targetY = hRack.pos[1] + 74 + slotIdx * 38;
-                _activeSnapGuides = [{
-                    type: "rack_slot",
-                    x1: railX,
-                    x2: railX + innerW,
-                    y: targetY - 30,
-                    rack: hRack
-                }];
-                this.setDirty(true, true);
-                return res;
+            const currentRack = findRackContainingNode(primary);
+
+            if (currentRack && currentRack.pos && currentRack.size) {
+                const rx = currentRack.pos[0];
+                const ry = currentRack.pos[1];
+                const rw = currentRack.size[0];
+                const mouseX = this.graph_mouse[0];
+                const mouseY = this.graph_mouse[1];
+                const isPulledOutside = (mouseX < rx - 55 || mouseX > rx + rw + 55);
+
+                if (!isPulledOutside) {
+                    // Slotted module stays engaged on rails: lock X, slide Y along rails
+                    primary._is_unlatched_from_rack = false;
+                    primary.pos[0] = rx + 16;
+                    primary.pos[1] = mouseY + 15;
+                    const innerW = Math.max(220, rw - 32);
+                    primary._collapsed_width = innerW;
+                    primary.size[0] = innerW;
+
+                    // Real-time slot reordering along vertical rack rails
+                    const startY = ry + 74;
+                    const slotPitch = 38;
+                    const rackNodes = getRackNodes(currentRack);
+                    const currentSlot = (typeof primary._rack_slot === "number") ? primary._rack_slot : rackNodes.indexOf(primary);
+                    const targetSlot = Math.max(0, Math.min(rackNodes.length - 1, Math.round((mouseY - (startY - 15)) / slotPitch)));
+
+                    if (targetSlot !== currentSlot && currentSlot >= 0 && currentSlot < rackNodes.length) {
+                        rackNodes.splice(currentSlot, 1);
+                        rackNodes.splice(targetSlot, 0, primary);
+                        rackNodes.forEach((n, idx) => {
+                            n._rack_slot = idx;
+                        });
+                        syncRackNodes(currentRack, primary);
+                    }
+
+                    _activeSnapGuides = [{
+                        type: "rack_slot",
+                        x1: rx + 16,
+                        x2: rx + rw - 16,
+                        y: startY + targetSlot * slotPitch - 30,
+                        rack: currentRack
+                    }];
+                    this.setDirty(true, true);
+                    return res;
+                } else {
+                    // Node is intentionally pulled far outside the rack chassis (unlatched)
+                    primary._is_unlatched_from_rack = true;
+                    syncRackNodes(currentRack, primary);
+                }
+            } else {
+                // Dragging a collapsed node from outside over a rack
+                const hRack = findRackUnderPoint(primary.pos[0] + (primary.size[0] || 80) / 2, primary.pos[1] - 15);
+                if (hRack) {
+                    const railX = hRack.pos[0] + 16;
+                    const innerW = Math.max(220, hRack.size[0] - 32);
+                    const currentRackNodes = getRackNodes(hRack).filter((n) => n !== primary);
+                    const slotIdx = Math.max(0, Math.min(currentRackNodes.length, Math.round((primary.pos[1] - (hRack.pos[1] + 74)) / 38)));
+                    const targetY = hRack.pos[1] + 74 + slotIdx * 38;
+                    _activeSnapGuides = [{
+                        type: "rack_slot",
+                        x1: railX,
+                        x2: railX + innerW,
+                        y: targetY - 30,
+                        rack: hRack
+                    }];
+                    this.setDirty(true, true);
+                    return res;
+                }
             }
         }
 
@@ -3274,6 +4229,15 @@ function setupNodeEdgeDocking() {
     // 2. Process Mouse Up to finalize snap
     const origProcessMouseUp = LGraphCanvas.prototype.processMouseUp;
     LGraphCanvas.prototype.processMouseUp = function (e) {
+        if (_rackResizing) {
+            const r = _rackResizing.rack;
+            _rackResizing = null;
+            if (r) {
+                syncRackNodes(r);
+                this.setDirty(true, true);
+            }
+        }
+
         const draggedPrimary = _lastDragPrimary;
         const fromRack = _draggedNodeFromRack;
         const wasDraggingGroup = !!this.selected_group;
@@ -3282,16 +4246,26 @@ function setupNodeEdgeDocking() {
         if (!wasDraggingGroup && draggedPrimary && draggedPrimary.flags?.collapsed) {
             const targetRack = findRackUnderPoint(draggedPrimary.pos[0] + (draggedPrimary.size[0] || 80) / 2, draggedPrimary.pos[1] - 15);
             if (targetRack) {
-                slotNodesIntoRack(targetRack, [draggedPrimary], this);
+                const targetSlot = (typeof draggedPrimary._rack_slot === "number")
+                    ? draggedPrimary._rack_slot
+                    : Math.max(0, Math.round((draggedPrimary.pos[1] - (targetRack.pos[1] + 74 - 15)) / 38));
+                insertNodeIntoRack(targetRack, draggedPrimary, targetSlot, this);
                 if (fromRack && fromRack !== targetRack) {
                     compactRackNodes(fromRack, this);
                 }
             } else if (fromRack) {
-                draggedPrimary._in_equipment_rack = false;
-                delete draggedPrimary._equipment_rack;
-                draggedPrimary._collapsed_width = null;
-                compactRackNodes(fromRack, this);
-                showDockingToast(`🗄️ Detached "${draggedPrimary.title || draggedPrimary.type}" from Rack`);
+                if (draggedPrimary._is_unlatched_from_rack || !findRackContainingNode(draggedPrimary)) {
+                    draggedPrimary._in_equipment_rack = false;
+                    delete draggedPrimary._equipment_rack;
+                    delete draggedPrimary._rack_slot;
+                    delete draggedPrimary._is_unlatched_from_rack;
+                    draggedPrimary._collapsed_width = null;
+                    compactRackNodes(fromRack, this);
+                    showDockingToast(`🗄️ Detached "${draggedPrimary.title || draggedPrimary.type}" from Rack`);
+                } else {
+                    delete draggedPrimary._is_unlatched_from_rack;
+                    syncRackNodes(fromRack);
+                }
             }
         }
 
@@ -3857,6 +4831,42 @@ app.registerExtension({
 
         setupNodeEdgeDocking();
         sanitizeGraphGroups(app.graph);
+
+        // Active node execution event tracking for real-time glowing animation
+        const comfyApi = (typeof api !== "undefined" && api) || app.api || window.api;
+        if (comfyApi && typeof comfyApi.addEventListener === "function") {
+            comfyApi.addEventListener("executing", (event) => {
+                const nodeId = event?.detail;
+                _zh_executingNodeId = nodeId != null ? String(nodeId) : null;
+                window._zh_executingNodeId = _zh_executingNodeId;
+                if (_zh_executingNodeId != null) {
+                    triggerExecutionAnimationLoop();
+                } else if (app.canvas) {
+                    app.canvas.setDirty(true, true);
+                }
+            });
+            comfyApi.addEventListener("execution_start", () => {
+                triggerExecutionAnimationLoop();
+            });
+            comfyApi.addEventListener("execution_error", () => {
+                _zh_executingNodeId = null;
+                window._zh_executingNodeId = null;
+                if (app.canvas) app.canvas.setDirty(true, true);
+            });
+            comfyApi.addEventListener("execution_interrupted", () => {
+                _zh_executingNodeId = null;
+                window._zh_executingNodeId = null;
+                if (app.canvas) app.canvas.setDirty(true, true);
+            });
+            comfyApi.addEventListener("status", (event) => {
+                const queueRemaining = event?.detail?.status?.exec_info?.queue_remaining;
+                if (queueRemaining === 0) {
+                    _zh_executingNodeId = null;
+                    window._zh_executingNodeId = null;
+                    if (app.canvas) app.canvas.setDirty(true, true);
+                }
+            });
+        }
 
         // Register ComfyUI Settings
         if (app.ui?.settings) {

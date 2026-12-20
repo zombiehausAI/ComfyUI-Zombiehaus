@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b0f17">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Zombiehaus">
+    <title>Zombiehaus Studio — Unified Creative Workstation</title>
+    <link rel="manifest" href="/extensions/ComfyUI-Zombiehaus/studio/manifest.json">
+    <link rel="icon" type="image/png" sizes="64x64" href="/extensions/ComfyUI-Zombiehaus/studio/icons/favicon.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/extensions/ComfyUI-Zombiehaus/studio/icons/apple-touch-icon.png">
+    <link rel="stylesheet" href="/extensions/ComfyUI-Zombiehaus/studio/studio.css">
+    <link rel="stylesheet" href="studio.css">
+</head>
+<body class="zh-studio-body">
+    <!-- Top Workstation Bar -->
+    <header class="zh-app-header">
+        <div class="zh-brand">
+            <img src="/extensions/ComfyUI-Zombiehaus/studio/icons/icon-192.png" alt="Zombiehaus" class="zh-brand-img">
+            <div class="zh-brand-text">
+                <span class="zh-brand-name">ZOMBIEHAUS</span>
+                <span class="zh-brand-sub">STUDIO</span>
+            </div>
+        </div>
+
+        <!-- 4-Mode Creative Suite Switcher -->
+        <div class="zh-mode-switcher">
+            <button id="mode-btn-screenplay" class="zh-mode-btn active" data-mode="screenplay">
+                <span class="zh-mode-icon">🎬</span>
+                <span>Screenplay</span>
+            </button>
+            <button id="mode-btn-prompt" class="zh-mode-btn" data-mode="prompt">
+                <span class="zh-mode-icon">✍️</span>
+                <span>Image</span>
+            </button>
+            <button id="mode-btn-i2i" class="zh-mode-btn" data-mode="i2i">
+                <span class="zh-mode-icon">🖼️</span>
+                <span>Image Edit</span>
+            </button>
+            <button id="mode-btn-video" class="zh-mode-btn" data-mode="video">
+                <span class="zh-mode-icon">🎥</span>
+                <span>Video</span>
+            </button>
+            <button id="mode-btn-music" class="zh-mode-btn" data-mode="music">
+                <span class="zh-mode-icon">🎵</span>
+                <span>Music Studio</span>
+            </button>
+            <button id="mode-btn-lists" class="zh-mode-btn" data-mode="lists">
+                <span class="zh-mode-icon">📚</span>
+                <span>List Editor</span>
+            </button>
+        </div>
+
+        <!-- UI Scaling & Profile Controls -->
+        <div class="zh-scale-rack">
+            <span class="zh-scale-label">🔍 Scale:</span>
+            <select id="ui-scale-select" class="zh-select zh-scale-dropdown" title="Adjust UI scale and font size">
+                <option value="0.9">90%</option>
+                <option value="1.0" selected>100%</option>
+                <option value="1.1">110%</option>
+                <option value="1.2">120%</option>
+                <option value="1.3">130%</option>
+            </select>
+        </div>
+
+        <!-- Studio Workflow Controls -->
+        <div class="zh-profile-rack">
+            <label class="zh-profile-label">📁 Workflow:</label>
+            <select id="profile-select" class="zh-select zh-profile-dropdown" title="Select and load a Studio Workflow">
+                <option value="Chroma 1-HD Photoreal">Chroma 1-HD Photoreal</option>
+            </select>
+            <button id="btn-save-profile" class="zh-btn zh-btn-subtle" title="Save current setup as a Studio Workflow">💾 Save</button>
+            <button id="btn-export-workflow" class="zh-btn zh-btn-subtle" title="Export Workflow to .json file">⬇️ Export</button>
+            <button id="btn-import-workflow" class="zh-btn zh-btn-subtle" title="Import Workflow from .json file">⬆️ Import</button>
+            <input type="file" id="workflow-file-input" accept=".json,image/png,image/webp" style="display: none;">
+            <button id="btn-new-workflow" class="zh-btn zh-btn-subtle" title="Reset to clean default workflow">📄 New</button>
+            <button id="btn-delete-profile" class="zh-btn zh-btn-danger" title="Delete current custom workflow">🗑️</button>
+        </div>
+
+        <!-- Connection & Action Controls -->
+        <div class="zh-action-rack">
+            <div id="connection-pill" class="zh-status-pill connected">
+                <span class="zh-status-dot"></span>
+                <span id="connection-text">Connected</span>
+            </div>
+            <button id="btn-interrupt" class="zh-btn zh-btn-danger zh-btn-interrupt" style="display: none;">🛑 Stop</button>
+            <button id="btn-generate" class="zh-btn zh-btn-generate">
+                <span class="zh-gen-icon">⚡</span>
+                <span id="gen-btn-label" class="zh-gen-text">GENERATE</span>
+                <span class="zh-gen-shortcut">Ctrl+↵</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main 3-Column Studio Cockpit -->
+    <main class="zh-cockpit">
+        <!-- ── COLUMN 1: ENGINE & MODELS ────────────────────────── -->
+        <aside class="zh-column zh-col-engine">
+            <div class="zh-panel-header">
+                <span id="engine-panel-title" class="zh-panel-title">🎛️ Engine & Models</span>
+                <span id="badge-arch" class="zh-badge zh-badge-cyan">CHROMA</span>
+            </div>
+            
+            <div class="zh-column-scroll">
+                <!-- IMAGE & SCREENPLAY ENGINE CARDS -->
+                <div id="engine-rack-image" class="zh-engine-rack-group">
+                    <!-- Base Model & Architecture Card -->
+                    <section class="zh-card">
+                        <div class="zh-card-title">Base Model & Architecture</div>
+                        <div class="zh-field">
+                            <label>Architecture</label>
+                            <select id="engine-architecture" class="zh-select">
+                                <option value="chroma">Chroma (16-ch DiT)</option>
+                                <option value="flux">FLUX.1 (16-ch)</option>
+                                <option value="sdxl">SDXL (4-ch)</option>
+                                <option value="pony">Pony Diffusion (SDXL)</option>
+                                <option value="sd15">SD 1.5 (4-ch)</option>
+                                <option value="sd3">SD3 / SD3.5 (16-ch)</option>
+                            </select>
+                        </div>
+                        <div class="zh-field">
+                            <label>Checkpoint</label>
+                            <select id="engine-checkpoint" class="zh-select">
+                                <option value="None">None (Use UNet)</option>
+                            </select>
+                        </div>
+                        <div class="zh-field">
+                            <label>UNet / Diffusion Model</label>
+                            <select id="engine-unet" class="zh-select">
+                                <option value="None">None (Use Checkpoint)</option>
+                            </select>
+                        </div>
+                        <div class="zh-field-row">
+                            <div class="zh-field flex-1">
+                                <label>Weight Dtype</label>
+                                <select id="engine-dtype" class="zh-select">
+                                    <option value="default">default</option>
+                                    <option value="fp8_e4m3fn">fp8_e4m3fn</option>
+                                    <option value="fp8_e5m2">fp8_e5m2</option>
+                                </select>
+                            </div>
+                            <div class="zh-field flex-1">
+                                <label>CLIP Type</label>
+                                <select id="engine-clip-type" class="zh-select">
+                                    <option value="flux2">flux2 (T5+CLIP-L)</option>
+                                    <option value="flux">flux</option>
+                                    <option value="sdxl">sdxl</option>
+                                    <option value="sd3">sd3</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="zh-field">
+                            <label>CLIP Model</label>
+                            <select id="engine-clip-name" class="zh-select">
+                                <option value="disabled">disabled (From Checkpoint)</option>
+                            </select>
+                        </div>
+                        <div class="zh-field">
+                            <label>VAE Model</label>
+                            <select id="engine-vae" class="zh-select">
+                                <option value="None">None (From Checkpoint)</option>
+                            </select>
+                        </div>
+                    </section>
+
+                    <!-- Dynamic LoRA Rack Card -->
+                    <section class="zh-card">
+                        <div class="zh-label-row">
+                            <div class="zh-card-title">LoRA Rack</div>
+                            <button id="btn-add-lora" class="zh-btn zh-btn-mini" title="Add another LoRA to the stack">+ Add LoRA</button>
+                        </div>
+                        <div id="lora-stack-container" class="zh-dynamic-stack">
+                            <!-- Dynamic LoRA items injected here -->
+                        </div>
+                    </section>
+
+                    <!-- Flow Dynamics Card -->
+                    <section class="zh-card">
+                        <div class="zh-card-title">Flow Dynamics & Conditioning</div>
+                        <div class="zh-field">
+                            <div class="zh-label-row">
+                                <label>Chroma / Flow Shift</label>
+                                <input id="val-chroma-shift" type="number" step="0.1" min="1.0" max="6.0" value="3.0" class="zh-slider-val-input" title="Click or type exact value">
+                            </div>
+                            <input id="engine-chroma-shift" type="range" min="1.0" max="6.0" step="0.1" value="3.0" class="zh-slider">
+                        </div>
+                        <div class="zh-field">
+                            <div class="zh-label-row">
+                                <label>Dynamic Guidance</label>
+                                <input id="val-guidance" type="number" step="0.5" min="1.0" max="10.0" value="3.5" class="zh-slider-val-input" title="Click or type exact value">
+                            </div>
+                            <input id="engine-guidance" type="range" min="1.0" max="10.0" step="0.5" value="3.5" class="zh-slider">
+                        </div>
+                    </section>
+
+                    <!-- Character Glamour & Anatomy Sculptor Card -->
+                    <section class="zh-card zh-collapsible-card">
+                        <div class="zh-label-row zh-collapse-header" id="glamour-toggle-header">
+                            <div class="zh-card-title">✨ Glamour & Anatomy Sculptor</div>
+                            <span class="zh-collapse-arrow" id="glamour-arrow">▼</span>
+                        </div>
+                        <div id="glamour-card-body" class="zh-collapse-body" style="display: none;">
+                            <div class="zh-stage-row mb-8">
+                                <label class="zh-stage-toggle">
+                                    <input id="glamour-enable" type="checkbox">
+                                    <span class="zh-stage-label">Enable Glamour Sculpting</span>
+                                </label>
+                            </div>
+                            
+                            <div class="zh-section-divider"><span>Facial & Identity</span></div>
+                            <div class="zh-field">
+                                <div class="zh-label-row">
+                                    <label>Age Shift</label>
+                                    <input id="val-glamour-age" type="number" step="0.1" min="-5.0" max="5.0" value="0.0" class="zh-slider-val-input">
+                                </div>
+                                <input id="glamour-age" type="range" min="-5.0" max="5.0" step="0.1" value="0.0" class="zh-slider">
+                            </div>
+                            <div class="zh-field-row">
+                                <div class="zh-field flex-1">
+                                    <div class="zh-label-row">
+                                        <label>Smile</label>
+                                        <input id="val-glamour-smile" type="number" step="0.05" min="0" max="1.0" value="0.0" class="zh-slider-val-input">
+                                    </div>
+                                    <input id="glamour-smile" type="range" min="0" max="1.0" step="0.05" value="0.0" class="zh-slider">
+                                </div>
+                                <div class="zh-field flex-1">
+                                    <div class="zh-label-row">
+                                        <label>Skin Glow</label>
+                                        <input id="val-glamour-skin" type="number" step="0.05" min="0" max="1.0" value="0.0" class="zh-slider-val-input">
+                                    </div>
+                                    <input id="glamour-skin" type="range" min="0" max="1.0" step="0.05" value="0.0" class="zh-slider">
+                                </div>
+                            </div>
+                            <div class="zh-field">
+                                <label>Ethnicity</label>
+                                <select id="glamour-ethnicity" class="zh-select">
+                                    <option value="keep_original" selected>keep_original</option>
+                                    <option value="caucasian">caucasian</option>
+                                    <option value="east_asian">east_asian</option>
+                                    <option value="south_asian">south_asian</option>
+                                    <option value="black_african">black_african</option>
+                                    <option value="latina_hispanic">latina_hispanic</option>
+                                    <option value="middle_eastern">middle_eastern</option>
+                                    <option value="nordic">nordic</option>
+                                </select>
+                            </div>
+
+                            <div class="zh-section-divider"><span>Hair & Eyes</span></div>
+                            <div class="zh-field-row">
+                                <div class="zh-field flex-1">
+                                    <label>Hair Color</label>
+                                    <select id="glamour-hair" class="zh-select">
+                                        <option value="keep_original" selected>keep_original</option>
+                                        <option value="platinum_blonde">platinum_blonde</option>
+                                        <option value="golden_blonde">golden_blonde</option>
+                                        <option value="rich_brunette">rich_brunette</option>
+                                        <option value="raven_black">raven_black</option>
+                                        <option value="auburn_copper">auburn_copper</option>
+                                        <option value="pastel_pink">pastel_pink</option>
+                                        <option value="emerald_green">emerald_green</option>
+                                        <option value="sapphire_blue">sapphire_blue</option>
+                                        <option value="silver_grey">silver_grey</option>
+                                    </select>
+                                </div>
+                                <div class="zh-field flex-1">
+                                    <label>Eye Color</label>
+                                    <select id="glamour-eyes" class="zh-select">
+                                        <option value="keep_original" selected>keep_original</option>
+                                        <option value="ice_blue">ice_blue</option>
+                                        <option value="emerald_green">emerald_green</option>
+                                        <option value="warm_hazel">warm_hazel</option>
+                                        <option value="dark_brown">dark_brown</option>
+                                        <option value="amber_gold">amber_gold</option>
+                                        <option value="violet">violet</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="zh-section-divider"><span>Body Sculpting</span></div>
+                            <div class="zh-field-row">
+                                <div class="zh-field flex-1">
+                                    <div class="zh-label-row">
+                                        <label>Breasts</label>
+                                        <input id="val-glamour-breasts" type="number" step="0.1" min="-5.0" max="5.0" value="0.0" class="zh-slider-val-input">
+                                    </div>
+                                    <input id="glamour-breasts" type="range" min="-5.0" max="5.0" step="0.1" value="0.0" class="zh-slider">
+                                </div>
+                                <div class="zh-field flex-1">
+                                    <div class="zh-label-row">
+                                        <label>Waist</label>
+                                        <input id="val-glamour-waist" type="number" step="0.1" min="-5.0" max="5.0" value="0.0" class="zh-slider-val-input">
+                                    </div>
+                                    <input id="glamour-waist" type="range" min="-5.0" max="5.0" step="0.1" value="0.0" class="zh-slider">
+                                </div>
+                            </div>
+                            <div class="zh-field-row">
+                                <div class="zh-field flex-1">
+                                    <div class="zh-label-row">
+                                        <label>Hips/Butt</label>
+                                        <input id="val-glamour-hips" type="number" step="0.1" min="-5.0" max="5.0" value="0.0" class="zh-slider-val-input">
+                                    </div>
+                                    <input id="glamour-hips" type="range" min="-5.0" max="5.0" step="0.1" value="0.0" class="zh-slider">
+                                </div>
+                                <div class="zh-field flex-1">
+                                    <div class="zh-label-row">
+                                        <label>Muscle</label>
+                                        <input id="val-glamour-muscle" type="number" step="0.1" min="0.0" max="5.0" value="0.0" class="zh-slider-val-input">
+                                    </div>
+                                    <input id="glamour-muscle" type="range" min="0.0" max="5.0" step="0.1" value="0.0" class="zh-slider">
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- VIDEO ENGINE CARDS -->
+                <div id="engine-rack-video" class="zh-engine-rack-group" style="display: none;">
+                    <section class="zh-card">
+                        <div class="zh-card-title">Video Architecture & DiT</div>
+                        <div class="zh-field">
+                            <label>Video Model DiT</label>
+                            <select id="video-engine-arch" class="zh-select">
+                                <option value="wan2.1">Wan 2.1 Video DiT (14B/1.3B)</option>
+                                <option value="ltx-video">LTX-Video (Spatial-Temporal)</option>
+                                <option value="cogvideox">CogVideoX-5B / 2B</option>
+                                <option value="hunyuan">HunyuanVideo</option>
+                                <option value="svd">Stable Video Diffusion (SVD-XT)</option>
+                            </select>
+                        </div>
+                        <div class="zh-field">
+                            <label>Video Checkpoint / UNet</label>
+                            <select id="video-engine-model" class="zh-select">
+                                <option value="None">Auto-Detect Model</option>
+                            </select>
+                        </div>
+                        <div class="zh-field-row">
+                            <div class="zh-field flex-1">
+                                <label>Frame Rate (FPS)</label>
+                                <select id="video-fps" class="zh-select">
+                                    <option value="24">24 FPS (Cinematic)</option>
+                                    <option value="30" selected>30 FPS (Smooth)</option>
+                                    <option value="60">60 FPS (Ultra Fluid)</option>
+                                </select>
+                            </div>
+                            <div class="zh-field flex-1">
+                                <label>Video Codec</label>
+                                <select id="video-codec" class="zh-select">
+                                    <option value="h264">H.264 (MP4)</option>
+                                    <option value="hevc">HEVC / H.265</option>
+                                    <option value="vp9">VP9 (WebM)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="zh-card">
+                        <div class="zh-card-title">Motion & Temporal Dynamics</div>
+                        <div class="zh-field">
+                            <div class="zh-label-row">
+                                <label>Motion Scale / Flow</label>
+                                <input id="val-video-motion" type="number" step="0.05" min="0.2" max="3.0" value="1.25" class="zh-slider-val-input" title="Click or type exact value">
+                            </div>
+                            <input id="video-motion-scale" type="range" min="0.2" max="3.0" step="0.05" value="1.25" class="zh-slider">
+                        </div>
+                        <div class="zh-field">
+                            <div class="zh-label-row">
+                                <label>Temporal Denoise</label>
+                                <input id="val-video-denoise" type="number" step="0.05" min="0.3" max="1.0" value="1.0" class="zh-slider-val-input" title="Click or type exact value">
+                            </div>
+                            <input id="video-temporal-denoise" type="range" min="0.3" max="1.0" step="0.05" value="1.0" class="zh-slider">
+                        </div>
+                    </section>
+                </div>
+
+                <!-- MUSIC & VOCAL HIT SONG ENGINE CARDS -->
+                <div id="engine-rack-music" class="zh-engine-rack-group" style="display: none;">
+                    <section class="zh-card">
+                        <div class="zh-card-title">Music Generation Engine & Style</div>
+                        <div class="zh-field">
+                            <label>Music Generation Model</label>
+                            <select id="music-engine-model" class="zh-select font-bold">
+                                <option value="diffrhythm" selected>DiffRhythm (SOTA Vocal Singing & Music Production)</option>
+                                <option value="mmaudio">MMAudio (Tencent High-Fidelity 44.1kHz Stereo)</option>
+                                <option value="ace_step">ACE-Step Audio 1.5 (Multi-Track Engine)</option>
+                                <option value="audiocraft">AudioCraft / MusicGen</option>
+                            </select>
+                        </div>
+                        <div class="zh-field">
+                            <label>Genre / Style Archetype</label>
+                            <select id="music-genre" class="zh-select">
+                                <option value="Dark Synthwave / Cyberpunk">Dark Synthwave / Cyberpunk</option>
+                                <option value="Pop / Dance Anthem" selected>Pop / Dance Anthem (Radio Hit)</option>
+                                <option value="Cinematic Epic Orchestral">Cinematic Epic Orchestral</option>
+                                <option value="Acoustic Indie Folk / Ballad">Acoustic Indie Folk / Ballad</option>
+                                <option value="Hard Rock / Heavy Metal">Hard Rock / Heavy Metal</option>
+                                <option value="R&B / Soul / Neo-Soul">R&B / Soul / Neo-Soul</option>
+                                <option value="Lo-Fi Hip-Hop / Chillhop">Lo-Fi Hip-Hop / Chillhop</option>
+                                <option value="Country / Americana">Country / Americana</option>
+                            </select>
+                        </div>
+                        <div class="zh-field">
+                            <label>Vocal Production & Delivery</label>
+                            <select id="music-vocal-style" class="zh-select">
+                                <option value="Female Belter (Powerful Pop)" selected>Female Belter (Powerful Pop Vocal)</option>
+                                <option value="Male Raspy Rock Lead">Male Raspy Rock Lead</option>
+                                <option value="Female Breathy Intimate">Female Breathy Intimate / ASMR</option>
+                                <option value="Male Smooth R&B / Soul">Male Smooth R&B / Soul</option>
+                                <option value="Choir & Epic Harmonies">Choir & Multi-Voice Harmonies</option>
+                                <option value="Instrumental Only">Instrumental Only (No Vocals)</option>
+                            </select>
+                        </div>
+                    </section>
+
+                    <section class="zh-card">
+                        <div class="zh-card-title">Musical Tuning & Tempo</div>
+                        <div class="zh-field-row">
+                            <div class="zh-field flex-1">
+                                <label>Musical Key & Scale</label>
+                                <select id="music-key" class="zh-select">
+                                    <option value="C major">C major</option>
+                                    <option value="A minor" selected>A minor</option>
+                                    <option value="D minor">D minor</option>
+                                    <option value="G major">G major</option>
+                                    <option value="E minor">E minor</option>
+                                    <option value="F# minor">F# minor</option>
+                                    <option value="Bb major">Bb major</option>
+                                </select>
+                            </div>
+                            <div class="zh-field flex-1">
+                                <label>Time Signature</label>
+                                <select id="music-time-sig" class="zh-select">
+                                    <option value="4">4/4 (Standard)</option>
+                                    <option value="3">3/4 (Waltz)</option>
+                                    <option value="6">6/8 (Ballad)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="zh-field">
+                            <div class="zh-label-row">
+                                <label>BPM (Tempo)</label>
+                                <input id="val-music-bpm" type="number" step="1" min="60" max="200" value="128" class="zh-slider-val-input" title="Click or type exact value">
+                            </div>
+                            <input id="music-bpm" type="range" min="60" max="200" step="1" value="128" class="zh-slider">
+                        </div>
+                    </section>
+
+                    <section class="zh-card">
+                        <div class="zh-card-title">Studio Mastering Suite</div>
+                        <div class="zh-stage-row">
+                            <label class="zh-stage-toggle">
+                                <input id="music-mastering-enable" type="checkbox" checked>
+                                <span class="zh-stage-label">24-Bit / 48kHz Studio Master</span>
+                            </label>
+                        </div>
+                        <div class="zh-stage-row">
+                            <label class="zh-stage-toggle">
+                                <input id="music-stereo-3d" type="checkbox" checked>
+                                <span class="zh-stage-label">Stereo 3D Field Expander</span>
+                            </label>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </aside>
+
+        <!-- ── COLUMN 2: CREATIVE WORKSPACE (DIRECTOR / PROMPT / VIDEO / MUSIC) ──── -->
+        <section class="zh-column zh-col-creative">
+            <!-- 1. Screenplay Director View -->
+            <div id="view-screenplay" class="zh-view active">
+                <div class="zh-panel-header">
+                    <span class="zh-panel-title">🎬 Screenplay Director</span>
+                    <div class="zh-quick-tags">
+                        <button class="zh-tag-chip" data-insert="[SCENE] cinematic lighting, photorealistic 8k, bokeh background\n">Scene</button>
+                        <button class="zh-tag-chip" data-insert="[PERSONA 1: Left] $characters.Aria, standing smiling\n">Persona 1</button>
+                        <button class="zh-tag-chip" data-insert="[PERSONA 2: Right] $men.John, confident portrait\n">Persona 2</button>
+                        <button class="zh-tag-chip" data-insert="[INTERACTION] smiling warmly at each other\n">Interaction</button>
+                    </div>
+                </div>
+
+                <div class="zh-regional-preview">
+                    <div class="zh-region-slice zh-region-left">
+                        <span class="zh-region-tag">LEFT REGION</span>
+                        <span class="zh-region-persona">Persona 1</span>
+                    </div>
+                    <div class="zh-region-slice zh-region-center">
+                        <span class="zh-region-tag">SCENE & INTERACTION</span>
+                        <span class="zh-region-persona">Global Blend</span>
+                    </div>
+                    <div class="zh-region-slice zh-region-right">
+                        <span class="zh-region-tag">RIGHT REGION</span>
+                        <span class="zh-region-persona">Persona 2</span>
+                    </div>
+                </div>
+
+                <div class="zh-editor-container">
+                    <div class="zh-editor-header">
+                        <span class="zh-editor-label">Screenplay Script (Personas, Variables, Regional Directives)</span>
+                        <div class="zh-editor-tools">
+                            <button id="btn-insert-var-script" class="zh-btn-mini zh-btn-var" title="Browse & insert variables ($variable)">$ Variables</button>
+                            <button id="btn-insert-wc-script" class="zh-btn-mini zh-btn-wc" title="Browse & insert wildcards (__wildcard__)">__ Wildcards</button>
+                        </div>
+                    </div>
+                    <div class="zh-syntax-wrap">
+                        <div id="script-backdrop" class="zh-syntax-backdrop"></div>
+                        <textarea id="script-editor" class="zh-script-textarea zh-syntax-textarea" spellcheck="false" placeholder="Enter screenplay script here...
+Example:
+[SCENE]
+luxurious modern penthouse, floor to ceiling windows, golden hour sunset, 8k uhd photorealistic
+
+[PERSONA 1: Left]
+$characters.Aria, wearing elegant evening gown, holding wine glass
+
+[PERSONA 2: Right]
+$men.John, tailored tuxedo, smiling warmly
+
+[INTERACTION]
+talking and laughing together at sunset"></textarea>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. Standard Prompt View -->
+            <div id="view-prompt" class="zh-view">
+                <!-- Prompt Presets Bar -->
+                <div class="zh-prompt-toolbar">
+                    <div class="zh-preset-rack">
+                        <span class="zh-toolbar-label">📂 Presets:</span>
+                        <select id="preset-category-select" class="zh-select zh-select-mini" title="Filter presets by category">
+                            <option value="all">All Categories</option>
+                            <option value="prompts">Prompts</option>
+                            <option value="characters">Characters</option>
+                            <option value="styles">Styles</option>
+                        </select>
+                        <select id="preset-prompt-select" class="zh-select zh-preset-dropdown flex-1" title="Select a saved prompt preset">
+                            <option value="">-- select prompt --</option>
+                        </select>
+                        <button id="btn-save-prompt-preset" class="zh-btn zh-btn-subtle" title="Save current prompt as preset">💾 Save</button>
+                        <button id="btn-refresh-prompts" class="zh-btn zh-btn-icon" title="Refresh prompt list">🔄</button>
+                    </div>
+                    <div class="zh-prompt-actions">
+                        <button id="btn-prompt-dedupe" class="zh-btn zh-btn-mini" title="Deduplicate tags and clean commas">🧹 Dedupe</button>
+                        <button id="btn-prompt-prosify" class="zh-btn zh-btn-mini" title="Convert tags to natural cinematic prose">✍️ Prosify</button>
+                        <button id="btn-prompt-tagify" class="zh-btn zh-btn-mini" title="Convert prose to clean comma-separated tags">🏷️ Tagify</button>
+                        <button id="btn-prompt-swap" class="zh-btn zh-btn-mini" title="Swap positive and negative prompts">⇄ Swap</button>
+                        <button id="btn-prompt-strip-weights" class="zh-btn zh-btn-mini" title="Strip prompt weights (word:1.2)">🧼 Clean</button>
+                    </div>
+                </div>
+
+                <!-- Visual Style & Color Harmonizer (from ZombiehausStylePicker) -->
+                <div class="zh-style-harmonizer-bar">
+                    <div class="zh-style-field">
+                        <span class="zh-toolbar-label">🎨 Style:</span>
+                        <select id="style-movement-select" class="zh-select zh-select-mini">
+                            <option value="none_photorealistic">None (Photorealistic)</option>
+                            <option value="vogue_fashion_editorial">Vogue Fashion Editorial</option>
+                            <option value="cyberpunk_synthwave">Cyberpunk Synthwave</option>
+                            <option value="dark_fantasy_oil">Dark Fantasy Oil</option>
+                            <option value="90s_retro_anime">90s Retro Anime</option>
+                            <option value="shinkai_cinematic">Shinkai Cinematic</option>
+                            <option value="watercolor_ink_wash">Watercolor & Ink Wash</option>
+                            <option value="ukiyo_e_woodblock">Ukiyo-e Woodblock</option>
+                            <option value="art_nouveau_mucha">Art Nouveau Mucha</option>
+                            <option value="comic_book_noir">Comic Book Noir</option>
+                            <option value="pixar_3d_stylized">Pixar 3D Stylized</option>
+                            <option value="claymation_stop_motion">Claymation Stop-Motion</option>
+                            <option value="sci_fi_concept_art">Sci-Fi Concept Art</option>
+                            <option value="national_geographic">National Geographic</option>
+                            <option value="surrealist_dreamscape">Surrealist Dreamscape</option>
+                        </select>
+                    </div>
+                    <div class="zh-style-field">
+                        <span class="zh-toolbar-label">🌈 Palette:</span>
+                        <select id="color-palette-select" class="zh-select zh-select-mini">
+                            <option value="natural_balance">Natural Balance</option>
+                            <option value="warm_golden_amber">Warm Golden Amber</option>
+                            <option value="cool_cyber_cyan">Cool Cyber Cyan</option>
+                            <option value="monochrome_high_contrast">Monochrome Contrast</option>
+                            <option value="pastel_dreamy">Pastel Dreamy</option>
+                            <option value="moody_desaturated">Moody Desaturated</option>
+                            <option value="vibrant_hyper_saturated">Vibrant Saturated</option>
+                        </select>
+                    </div>
+                    <div class="zh-style-field zh-style-strength-wrap">
+                        <span class="zh-toolbar-label">Strength:</span>
+                        <input id="val-style-strength" type="number" step="0.1" min="0.0" max="2.0" value="1.0" class="zh-slider-val-input" style="width: 48px;">
+                        <input id="style-strength-slider" type="range" min="0.0" max="2.0" step="0.1" value="1.0" class="zh-slider zh-slider-mini">
+                    </div>
+                    <button id="btn-apply-style" class="zh-btn zh-btn-mini zh-btn-primary" title="Inject selected style & palette tokens into positive prompt">Inject Style</button>
+                </div>
+
+                <div class="zh-prompt-layout">
+                    <div class="zh-prompt-card">
+                        <div class="zh-editor-header">
+                            <span class="zh-editor-label">Positive Prompt</span>
+                            <div class="zh-prompt-meta">
+                                <button id="btn-insert-var-pos" class="zh-btn-mini zh-btn-var" title="Browse & insert variables ($variable)">$ Variables</button>
+                                <button id="btn-insert-wc-pos" class="zh-btn-mini zh-btn-wc" title="Browse & insert wildcards (__wildcard__)">__ Wildcards</button>
+                                <select id="prompt-style-select" class="zh-select zh-select-mini">
+                                    <option value="Natural Prose (FLUX / SD3)">Natural Prose (FLUX / SD3)</option>
+                                    <option value="Tags (SDXL / Pony)">Tags (SDXL / Pony)</option>
+                                </select>
+                                <button id="btn-ollama-enhance" class="zh-btn zh-btn-ai" title="Enhance prompt with Ollama AI">✨ Enhance</button>
+                            </div>
+                        </div>
+                        <div class="zh-syntax-wrap">
+                            <div id="positive-backdrop" class="zh-syntax-backdrop"></div>
+                            <textarea id="positive-editor" class="zh-prompt-textarea zh-syntax-textarea" spellcheck="false" placeholder="Describe the scene, subject, lighting, and composition..."></textarea>
+                        </div>
+                    </div>
+
+                    <div class="zh-prompt-card">
+                        <div class="zh-editor-header">
+                            <div class="zh-label-row flex-1">
+                                <span class="zh-editor-label">Negative Prompt (SDXL / Pony / SD 1.5)</span>
+                                <div class="zh-pedalboard-row">
+                                    <button class="zh-pedal-chip" data-pedal="quality" title="Toggle Quality Guard">✦ Quality</button>
+                                    <button class="zh-pedal-chip" data-pedal="anatomy" title="Toggle Anatomy Guard">🚫 Anatomy</button>
+                                    <button class="zh-pedal-chip" data-pedal="cgi" title="Toggle Anti-CGI/3D Guard">🎨 Anti-3D</button>
+                                    <button class="zh-pedal-chip" data-pedal="watermark" title="Toggle Clean BG / Watermark Guard">💧 Watermark</button>
+                                    <button class="zh-pedal-chip" data-pedal="nsfw" title="Toggle Safe Content Guard">🔞 NSFW</button>
+                                </div>
+                            </div>
+                            <div class="zh-prompt-meta">
+                                <label class="zh-mute-neg-label" title="Temporarily mute negative prompt during generation">
+                                    <input id="mute-negative-checkbox" type="checkbox"> Mute
+                                </label>
+                                <button id="btn-insert-wc-neg" class="zh-btn-mini zh-btn-wc" title="Browse & insert wildcards (__wildcard__)">__ Wildcards</button>
+                            </div>
+                        </div>
+                        <div class="zh-syntax-wrap">
+                            <div id="negative-backdrop" class="zh-syntax-backdrop"></div>
+                            <textarea id="negative-editor" class="zh-prompt-textarea zh-syntax-textarea zh-negative-textarea" spellcheck="false" placeholder="blurry, low quality, deformed, watermark, distorted..."></textarea>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2.5 Image Edit (i2i / Wardrobe Inpaint) View -->
+            <div id="view-i2i" class="zh-view">
+                <!-- Operation Sub-mode Pills -->
+                <div class="zh-prompt-toolbar">
+                    <div class="zh-preset-rack">
+                        <span class="zh-toolbar-label">🎯 Edit Mode:</span>
+                        <div class="zh-i2i-mode-pills">
+                            <button class="zh-tab-btn active" data-i2i-task="wardrobe">👗 Change Clothes</button>
+                            <button class="zh-tab-btn" data-i2i-task="realism">✨ Make Realistic</button>
+                            <button class="zh-tab-btn" data-i2i-task="style">🎨 Style Transfer</button>
+                            <button class="zh-tab-btn" data-i2i-task="refine">🔄 High-Fidelity Refine</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Source Image Dropzone & Operation Parameters -->
+                <div class="zh-card zh-i2i-workspace-card">
+                    <div class="zh-i2i-workspace-grid">
+                        <!-- Dropzone / Image Uploader -->
+                        <div id="i2i-dropzone" class="zh-i2i-dropzone">
+                            <input type="file" id="i2i-file-input" accept="image/*" style="display: none;">
+                            <div id="i2i-drop-placeholder" class="zh-i2i-drop-content">
+                                <span class="zh-i2i-drop-icon">📤</span>
+                                <div class="zh-i2i-drop-text">Drop source image here or <span class="zh-link">browse</span></div>
+                                <div class="zh-i2i-drop-sub">PNG, JPG, WEBP — Auto-aligned for DiT</div>
+                            </div>
+                            <div id="i2i-preview-container" class="zh-i2i-preview-box" style="display: none;">
+                                <img id="i2i-preview-img" class="zh-i2i-img" alt="Source Image">
+                                <div class="zh-i2i-overlay">
+                                    <span id="i2i-info-badge" class="zh-badge zh-badge-cyan">1024 × 1024</span>
+                                    <button id="btn-i2i-clear" class="zh-btn zh-btn-danger zh-btn-mini" title="Remove image">✕ Clear</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Dynamic Control Pane based on Sub-mode -->
+                        <div class="zh-i2i-controls-pane">
+                            <!-- Wardrobe Controls (Visible when data-i2i-task="wardrobe") -->
+                            <div id="i2i-pane-wardrobe" class="zh-i2i-task-pane">
+                                <div class="zh-card-title mb-6">👗 Wardrobe & Garment Target</div>
+                                <div class="zh-field mb-8">
+                                    <label>Garment to Replace</label>
+                                    <select id="i2i-garment-preset" class="zh-select">
+                                        <option value="all_garments" selected>All Garments (Complete Wardrobe)</option>
+                                        <option value="torso">Torso (Shirts, Tops, Blouses, Jackets)</option>
+                                        <option value="lower">Lower (Pants, Jeans, Skirts, Shorts)</option>
+                                        <option value="lower_and_legs">Lower & Legs (For converting shorts to dress)</option>
+                                        <option value="full_outfit">Full Outfit (Tops + Bottoms)</option>
+                                        <option value="full_outfit_and_limbs">Full Outfit & Limbs</option>
+                                        <option value="shoes">Shoes & Footwear</option>
+                                    </select>
+                                </div>
+                                <div class="zh-field-row mb-6">
+                                    <div class="zh-field flex-1">
+                                        <div class="zh-label-row">
+                                            <label>Mask Grow (px)</label>
+                                            <input id="val-i2i-grow-mask" type="number" min="-64" max="128" step="1" value="16" class="zh-slider-val-input" style="width: 44px;">
+                                        </div>
+                                        <input id="i2i-grow-mask" type="range" min="-64" max="128" step="1" value="16" class="zh-slider zh-slider-mini">
+                                    </div>
+                                    <div class="zh-field flex-1">
+                                        <div class="zh-label-row">
+                                            <label>Mask Blur (px)</label>
+                                            <input id="val-i2i-blur-mask" type="number" min="0" max="64" step="1" value="8" class="zh-slider-val-input" style="width: 44px;">
+                                        </div>
+                                        <input id="i2i-blur-mask" type="range" min="0" max="64" step="1" value="8" class="zh-slider zh-slider-mini">
+                                    </div>
+                                </div>
+                                <div class="zh-hint-box">
+                                    SegFormer automatically segments the selected clothes cleanly without altering face, skin, or background.
+                                </div>
+                            </div>
+
+                            <!-- Realism & Img2Img Controls (Visible when task is realism, style, or refine) -->
+                            <div id="i2i-pane-general" class="zh-i2i-task-pane" style="display: none;">
+                                <div class="zh-card-title mb-6">⚡ Similarity & Denoise Curve</div>
+                                <div class="zh-field mb-6">
+                                    <div class="zh-label-row">
+                                        <label id="i2i-fidelity-label">Fidelity to Original</label>
+                                        <span class="zh-val-chip"><input id="val-i2i-fidelity" type="number" min="0" max="100" step="1" value="75" class="zh-slider-val-input" style="width: 48px;">%</span>
+                                    </div>
+                                    <input id="i2i-fidelity-slider" type="range" min="0" max="100" step="1" value="75" class="zh-slider">
+                                </div>
+                                <div class="zh-fidelity-quick-rack mb-8">
+                                    <button class="zh-tag-chip" data-fidelity="90">90% Replica</button>
+                                    <button class="zh-tag-chip active" data-fidelity="75">75% Photoreal Polish</button>
+                                    <button class="zh-tag-chip" data-fidelity="50">50% Re-imagine</button>
+                                    <button class="zh-tag-chip" data-fidelity="25">25% Diverge</button>
+                                </div>
+                                <div id="i2i-fidelity-summary" class="zh-hint-box">
+                                    75% Fidelity: Preserves subject pose and composition while re-rendering photorealistic textures, skin pores, and lifelike lighting.
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Prompting Layout for i2i -->
+                <div class="zh-prompt-layout">
+                    <div class="zh-prompt-card">
+                        <div class="zh-editor-header">
+                            <span class="zh-editor-label">Replacement & Style Prompt</span>
+                            <div class="zh-prompt-meta">
+                                <span class="zh-toolbar-label">Suggestions:</span>
+                                <div id="i2i-quick-tags" class="zh-quick-tags">
+                                    <button class="zh-tag-chip" data-i2i-tag="haute couture silk evening gown, tailored, luxurious fabric">Silk Gown</button>
+                                    <button class="zh-tag-chip" data-i2i-tag="casual denim jacket over white cotton t-shirt and blue jeans">Denim & Tee</button>
+                                    <button class="zh-tag-chip" data-i2i-tag="sharp black tailored tuxedo with satin lapels, white dress shirt">Black Tuxedo</button>
+                                    <button class="zh-tag-chip" data-i2i-tag="leather biker jacket, silver zippers, rugged rebel chic">Biker Leather</button>
+                                    <button class="zh-tag-chip" data-i2i-tag="bohemian summer floral sundress, light breezy fabric">Floral Dress</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="zh-syntax-wrap">
+                            <div id="i2i-positive-backdrop" class="zh-syntax-backdrop"></div>
+                            <textarea id="i2i-positive-editor" class="zh-prompt-textarea zh-syntax-textarea" spellcheck="false" placeholder="Describe the new clothing or desired photorealistic transformation..."></textarea>
+                        </div>
+                    </div>
+
+                    <div class="zh-prompt-card">
+                        <div class="zh-editor-header">
+                            <span class="zh-editor-label">Negative Prompt (Quality & Fit Guard)</span>
+                            <div class="zh-pedalboard-row">
+                                <button class="zh-pedal-chip active" data-i2i-neg="unreal" title="Anti-CGI/Illustration">🎨 Anti-CGI</button>
+                                <button class="zh-pedal-chip active" data-i2i-neg="badclothes" title="Anti-Wrinkles/Distortion">👗 Clean Fits</button>
+                                <button class="zh-pedal-chip active" data-i2i-neg="quality" title="Quality Guard">✦ Quality</button>
+                            </div>
+                        </div>
+                        <div class="zh-syntax-wrap">
+                            <div id="i2i-negative-backdrop" class="zh-syntax-backdrop"></div>
+                            <textarea id="i2i-negative-editor" class="zh-prompt-textarea zh-syntax-textarea zh-negative-textarea" spellcheck="false" placeholder="blurry, low quality, cartoon, cgi, 3d render, deformed clothes, ill-fitting..."></textarea>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 3. Video Studio View -->
+            <div id="view-video" class="zh-view">
+                <div class="zh-panel-header">
+                    <span class="zh-panel-title">🎥 Video Motion Director</span>
+                    <div class="zh-quick-tags">
+                        <button class="zh-tag-chip" data-video-cam="static">Static</button>
+                        <button class="zh-tag-chip" data-video-cam="dolly_in">Dolly In</button>
+                        <button class="zh-tag-chip" data-video-cam="pan_left">Pan Left</button>
+                        <button class="zh-tag-chip" data-video-cam="pan_right">Pan Right</button>
+                        <button class="zh-tag-chip" data-video-cam="orbit">Orbit 360</button>
+                    </div>
+                </div>
+
+                <div class="zh-editor-container">
+                    <div class="zh-editor-header">
+                        <span class="zh-editor-label">Video Scene & Motion Prompt</span>
+                        <span class="zh-editor-hint">Describe fluid motion, camera trajectory, and dynamic physics</span>
+                    </div>
+                    <textarea id="video-prompt-editor" class="zh-script-textarea" spellcheck="false" placeholder="Describe camera motion and dynamic scene movement...
+Example:
+Cinematic slow dolly-in shot of a cybernetic warrior walking through rain-slicked Tokyo streets at midnight, neon reflections on the puddles, dynamic fabric fluttering in the wind, ultra-realistic fluid motion, 8k uhd, masterpiece."></textarea>
+                </div>
+            </div>
+
+            <!-- 4. Music & Hit Song Studio View -->
+            <div id="view-music" class="zh-view">
+                <div class="zh-panel-header">
+                    <span class="zh-panel-title">🎵 Songwriter & Vocal Producer</span>
+                    <div class="zh-music-header-tools">
+                        <select id="music-song-template" class="zh-select zh-select-mini">
+                            <option value="pop_rock">Standard Pop / Rock Anthem</option>
+                            <option value="ballad">Acoustic Ballad / Folk</option>
+                            <option value="cinematic">Cinematic Epic / Orchestral</option>
+                            <option value="synthwave">Dark Cyberpunk Synthwave</option>
+                        </select>
+                        <button id="btn-ai-songwriter" class="zh-btn zh-btn-ai" title="Generate hit song lyrics using AI">✨ Write Hit Lyrics</button>
+                    </div>
+                </div>
+
+                <!-- Song Section Insertion Toolbar -->
+                <div class="zh-section-toolbar">
+                    <span class="zh-section-label">SECTIONS:</span>
+                    <button class="zh-section-chip" data-insert="[intro]\n(Atmospheric melodic intro)\n\n">[Intro]</button>
+                    <button class="zh-section-chip" data-insert="[verse 1]\n">[Verse 1]</button>
+                    <button class="zh-section-chip" data-insert="[pre-chorus]\n">[Pre-Chorus]</button>
+                    <button class="zh-section-chip" data-insert="[chorus]\n">[Chorus]</button>
+                    <button class="zh-section-chip" data-insert="[verse 2]\n">[Verse 2]</button>
+                    <button class="zh-section-chip" data-insert="[bridge]\n">[Bridge]</button>
+                    <button class="zh-section-chip" data-insert="[guitar solo]\n(Epic emotional solo)\n\n">[Solo]</button>
+                    <button class="zh-section-chip" data-insert="[outro]\n(Fading out smoothly)\n\n">[Outro]</button>
+                </div>
+
+                <div class="zh-song-layout">
+                    <div class="zh-field mb-8">
+                        <div class="zh-field-row">
+                            <div class="zh-field flex-1">
+                                <label>Song Title</label>
+                                <input id="music-title" type="text" value="Neon Midnight" class="zh-input font-bold">
+                            </div>
+                            <div class="zh-field flex-2">
+                                <label>Sound & Vibe Signature (Auto-Generated Tags)</label>
+                                <input id="music-style-tags" type="text" value="pop dance anthem, female powerful vocal, 128 bpm, a minor, radio hit master" class="zh-input">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="zh-editor-container flex-1">
+                        <div class="zh-editor-header">
+                            <span class="zh-editor-label">Lyrics & Song Architecture</span>
+                            <span id="music-syllable-stats" class="zh-editor-hint">Structured with [verse], [chorus], [bridge]</span>
+                        </div>
+                        <textarea id="music-lyrics-editor" class="zh-script-textarea font-lyrics" spellcheck="false" placeholder="Write or paste your song lyrics here with section tags...
+Example:
+[intro]
+(Driving synthesizer arpeggio building tension)
+
+[verse 1]
+Midnight shadows walking down the boulevard
+Holding all the pieces of a broken heart
+Neon reflections washing through the rain
+Looking for a spark to wash away the pain
+
+[chorus]
+We are the electric fire in the dark
+Igniting the night with a single spark
+Run till the horizon meets the morning light
+Nothing can tear us down tonight!
+
+[outro]
+Into the morning light...
+(Beat fading out)"></textarea>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 5. List & Wildcard Curator View -->
+            <div id="view-lists" class="zh-view">
+                <div class="zh-panel-header">
+                    <div class="zh-panel-title-row">
+                        <span class="zh-panel-title">📚 List & Wildcard Curator</span>
+                        <span class="zh-badge zh-badge-cyan">saved_prompts/wildcards</span>
+                    </div>
+                    <div class="zh-list-actions">
+                        <select id="curator-file-select" class="zh-select zh-select-curator">
+                            <option value="">Loading lists...</option>
+                        </select>
+                        <button id="btn-curator-new" class="zh-btn zh-btn-primary" title="Create a new wildcard list">+ New List</button>
+                        <button id="btn-curator-save" class="zh-btn zh-btn-generate" title="Save changes to disk">💾 Save List</button>
+                        <button id="btn-curator-delete" class="zh-btn zh-btn-danger" title="Delete this wildcard file">🗑️ Delete</button>
+                    </div>
+                </div>
+                <div class="zh-curator-container">
+                    <div class="zh-curator-header-bar">
+                        <input id="curator-filter-input" type="text" class="zh-input flex-1" placeholder="🔍 Search or filter lines in this list...">
+                        <span id="curator-count-badge" class="zh-badge">0 items</span>
+                    </div>
+                    <div class="zh-curator-editor-wrap">
+                        <textarea id="curator-text-editor" class="zh-curator-textarea" spellcheck="false" placeholder="Select or create a list above...
+Format 1 (Simple items):
+item 1
+item 2
+item 3
+
+Format 2 (Variables & dictionaries):
+Aria: { lora: '<lora:Characters/Aria:1.0>', eyes: 'blue', hair: 'brunette' }
+John: { lora: '<lora:Chroma/John:1.0>', eyes: 'brown', hair: 'short black' }"></textarea>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ── COLUMN 3: RENDER PIPELINE & PREVIEWS ──────────────── -->
+        <aside class="zh-column zh-col-render">
+            <div class="zh-panel-header">
+                <span id="render-panel-title" class="zh-panel-title">⚡ Render Pipeline</span>
+                <span id="badge-res" class="zh-badge zh-badge-purple">1024 × 1024</span>
+            </div>
+
+            <div class="zh-column-scroll">
+                <!-- RENDER SETTINGS FOR IMAGE & SCREENPLAY -->
+                <div id="render-settings-image" class="zh-render-settings-group">
+                    <section class="zh-card">
+                        <div class="zh-card-title">Canvas Resolution</div>
+                        <div class="zh-ratio-grid">
+                            <button class="zh-ratio-btn active" data-w="1024" data-h="1024">1:1 Square</button>
+                            <button class="zh-ratio-btn" data-w="1344" data-h="768">16:9 Wide</button>
+                            <button class="zh-ratio-btn" data-w="768" data-h="1344">9:16 Portrait</button>
+                            <button class="zh-ratio-btn" data-w="832" data-h="1216">2:3 Classic</button>
+                        </div>
+                        <div class="zh-field-row mt-8">
+                            <div class="zh-field flex-1">
+                                <label>Width</label>
+                                <input id="render-width" type="number" step="64" value="1024" class="zh-input">
+                            </div>
+                            <div class="zh-field flex-1">
+                                <label>Height</label>
+                                <input id="render-height" type="number" step="64" value="1024" class="zh-input">
+                            </div>
+                            <div class="zh-field flex-1">
+                                <label>Batch</label>
+                                <input id="render-batch" type="number" min="1" max="8" value="1" class="zh-input">
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="zh-card">
+                        <div class="zh-card-title">KSampler Settings</div>
+                        <div class="zh-field">
+                            <div class="zh-label-row">
+                                <label>Seed</label>
+                                <button id="btn-seed-random" class="zh-btn-mini" title="Randomize seed on every run">🎲 Randomize</button>
+                            </div>
+                            <input id="render-seed" type="number" value="0" class="zh-input">
+                        </div>
+                        <div class="zh-field-row">
+                            <div class="zh-field flex-1">
+                                <div class="zh-label-row">
+                                    <label>Steps</label>
+                                    <input id="val-steps" type="number" step="1" min="1" max="100" value="30" class="zh-slider-val-input" title="Click or type exact value">
+                                </div>
+                                <input id="render-steps" type="range" min="1" max="100" value="30" class="zh-slider">
+                            </div>
+                            <div class="zh-field flex-1">
+                                <div class="zh-label-row">
+                                    <label>CFG</label>
+                                    <input id="val-cfg" type="number" step="0.5" min="1" max="20" value="3.5" class="zh-slider-val-input" title="Click or type exact value">
+                                </div>
+                                <input id="render-cfg" type="range" min="1" max="20" step="0.5" value="3.5" class="zh-slider">
+                            </div>
+                        </div>
+                        <div class="zh-field-row">
+                            <div class="zh-field flex-1">
+                                <label>Sampler</label>
+                                <select id="render-sampler" class="zh-select">
+                                    <option value="euler_ancestral">euler_ancestral</option>
+                                    <option value="euler">euler</option>
+                                    <option value="dpmpp_2m">dpmpp_2m</option>
+                                </select>
+                            </div>
+                            <div class="zh-field flex-1">
+                                <label>Scheduler</label>
+                                <select id="render-scheduler" class="zh-select">
+                                    <option value="simple">simple</option>
+                                    <option value="normal">normal</option>
+                                    <option value="karras">karras</option>
+                                    <option value="sgm_uniform">sgm_uniform</option>
+                                </select>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Modular Enhancement Stages Card -->
+                    <section class="zh-card">
+                        <div class="zh-card-title">Modular Enhancement Stages</div>
+                        <div class="zh-stage-row">
+                            <label class="zh-stage-toggle">
+                                <input id="stage-enable-hires" type="checkbox" checked>
+                                <span class="zh-stage-label">Hi-Res Latent Fix</span>
+                            </label>
+                            <div class="zh-stage-body">
+                                <div class="zh-field-row">
+                                    <div class="zh-field flex-1">
+                                        <label>Scale Factor</label>
+                                        <input id="stage-hires-scale" type="number" step="0.1" value="1.5" min="1.0" max="3.0" class="zh-input">
+                                    </div>
+                                    <div class="zh-field flex-1">
+                                        <label>Denoise</label>
+                                        <input id="stage-hires-denoise" type="number" step="0.05" value="0.45" min="0.1" max="1.0" class="zh-input">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="zh-stage-row">
+                            <div class="zh-label-row">
+                                <label class="zh-stage-toggle">
+                                    <input id="stage-enable-detailer" type="checkbox" checked>
+                                    <span class="zh-stage-label">Multi-Pass Detailer Refiners</span>
+                                </label>
+                                <button id="btn-add-detailer" class="zh-btn zh-btn-mini" title="Add another Detailer pass">+ Add Detailer</button>
+                            </div>
+                            <div id="detailer-stack-container" class="zh-stage-body zh-dynamic-stack">
+                                <!-- Dynamic Detailer passes injected here -->
+                            </div>
+                        </div>
+
+                        <div class="zh-stage-row">
+                            <label class="zh-stage-toggle">
+                                <input id="stage-enable-dewax" type="checkbox" checked>
+                                <span class="zh-stage-label">De-Wax & Film Texture</span>
+                            </label>
+                            <div class="zh-stage-body">
+                                <div class="zh-label-row">
+                                    <label>Film Grain</label>
+                                    <input id="val-dewax-grain" type="number" step="0.01" min="0" max="0.3" value="0.05" class="zh-slider-val-input" title="Click or type exact value">
+                                </div>
+                                <input id="stage-dewax-grain" type="range" min="0" max="0.3" step="0.01" value="0.05" class="zh-slider">
+                            </div>
+                        </div>
+
+                        <div class="zh-stage-row">
+                            <label class="zh-stage-toggle">
+                                <input id="stage-enable-restormer" type="checkbox">
+                                <span class="zh-stage-label">Restormer Neural Pass</span>
+                            </label>
+                            <div class="zh-stage-body">
+                                <select id="stage-restormer-task" class="zh-select">
+                                    <option value="Real-World Image Restoration (Denoising)">Real-World Image Denoising</option>
+                                    <option value="Defocus Deblurring">Defocus Deblurring</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="zh-stage-row">
+                            <label class="zh-stage-toggle">
+                                <input id="stage-enable-upscale" type="checkbox" checked>
+                                <span class="zh-stage-label">Model Upscale Pass</span>
+                            </label>
+                            <div class="zh-stage-body">
+                                <div class="zh-field">
+                                    <label>Upscaler Model</label>
+                                    <select id="stage-upscale-model" class="zh-select">
+                                        <option value="None">None</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- RENDER SETTINGS FOR VIDEO -->
+                <div id="render-settings-video" class="zh-render-settings-group" style="display: none;">
+                    <section class="zh-card">
+                        <div class="zh-card-title">Video Dimensions & Duration</div>
+                        <div class="zh-ratio-grid">
+                            <button class="zh-video-ratio-btn active" data-w="1280" data-h="720">16:9 Widescreen</button>
+                            <button class="zh-video-ratio-btn" data-w="720" data-h="1280">9:16 Shorts/TikTok</button>
+                        </div>
+                        <div class="zh-field mt-8">
+                            <div class="zh-label-row">
+                                <label>Duration (Seconds / Frames)</label>
+                                <span id="val-video-duration" class="zh-slider-val">5s (150 frames)</span>
+                            </div>
+                            <input id="video-duration" type="range" min="2" max="10" step="1" value="5" class="zh-slider">
+                        </div>
+                        <div class="zh-field">
+                            <div class="zh-label-row">
+                                <label>Sampling Steps</label>
+                                <span id="val-video-steps" class="zh-slider-val">30</span>
+                            </div>
+                            <input id="video-steps" type="range" min="15" max="50" step="1" value="30" class="zh-slider">
+                        </div>
+                    </section>
+                </div>
+
+                <!-- RENDER SETTINGS FOR MUSIC -->
+                <div id="render-settings-music" class="zh-render-settings-group" style="display: none;">
+                    <section class="zh-card">
+                        <div class="zh-card-title">Song Length & Audio Mix</div>
+                        <div class="zh-field">
+                            <div class="zh-label-row">
+                                <label>Target Song Duration</label>
+                                <span id="val-music-duration" class="zh-slider-val">02:30 (150s)</span>
+                            </div>
+                            <input id="music-duration" type="range" min="30" max="240" step="5" value="150" class="zh-slider">
+                        </div>
+                        <div class="zh-field">
+                            <label>Export Format</label>
+                            <select id="music-export-format" class="zh-select">
+                                <option value="wav">24-Bit WAV (Lossless Studio Quality)</option>
+                                <option value="mp3">320kbps MP3 (Streaming Ready)</option>
+                                <option value="flac">FLAC Audio</option>
+                            </select>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- Live Generation Preview Viewports -->
+                <section class="zh-card zh-preview-card">
+                    <div class="zh-card-title">Live Preview & Output</div>
+                    
+                    <div id="progress-container" class="zh-progress-wrap" style="display: none;">
+                        <div class="zh-progress-bar">
+                            <div id="progress-fill" class="zh-progress-fill" style="width: 0%;"></div>
+                        </div>
+                        <div class="zh-progress-text">
+                            <span id="progress-step">Rendering...</span>
+                            <span id="progress-percent">0%</span>
+                        </div>
+                    </div>
+
+                    <!-- Universal Viewport Container -->
+                    <div id="preview-viewport" class="zh-viewport">
+                        <div id="preview-empty" class="zh-viewport-empty">
+                            <span id="empty-icon" class="zh-empty-icon">🎨</span>
+                            <p id="empty-title">Ready to render</p>
+                            <span class="zh-empty-hint">Hit <strong>⚡ GENERATE</strong> or press <strong>Ctrl+Enter</strong></span>
+                        </div>
+                        <!-- 1. Image Output -->
+                        <img id="preview-img" class="zh-preview-image" alt="Generated Image" style="display: none;">
+                        <!-- 2. Video Player Output -->
+                        <video id="preview-video" class="zh-preview-video" controls loop autoplay muted style="display: none;"></video>
+                        <!-- 3. Music Waveform Player Output -->
+                        <div id="preview-audio-container" class="zh-audio-player-box" style="display: none;">
+                            <div class="zh-audio-header">
+                                <span id="audio-player-title" class="zh-audio-song-title">Song Title</span>
+                                <span id="audio-player-time" class="zh-audio-time">0:00 / 0:00</span>
+                            </div>
+                            <div class="zh-audio-waveform-wrap">
+                                <canvas id="audio-waveform-canvas" class="zh-waveform-canvas"></canvas>
+                            </div>
+                            <audio id="preview-audio" controls class="zh-native-audio"></audio>
+                        </div>
+                    </div>
+
+                    <!-- History Strip -->
+                    <div class="zh-history-strip">
+                        <div class="zh-history-label">Recent Generations</div>
+                        <div id="history-container" class="zh-history-items">
+                            <!-- Thumbnails dynamically added here -->
+                        </div>
+                    </div>
+                </section>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Floating Autocomplete & Variable Picker Popup -->
+    <div id="zh-autocomplete-popup" class="zh-autocomplete-popup" style="display: none;"></div>
+
+    <script type="module" src="/extensions/ComfyUI-Zombiehaus/studio/studio.js"></script>
+</body>
+</html>

@@ -3,6 +3,7 @@ from .modules.ollama_text_refiner_node import OllamaTextRefinerNode
 from .modules.image_for_prompting_node import ZombiehausImageForPromptingNode
 from .modules.zombiehaus_utils import get_ollama_models
 from .modules.batch_ksampler_node import ZombiehausBatchKSampler
+from .modules.embedding_loader_node import ZombiehausEmbeddingLoader
 from .modules.lora_loader_node import ZombiehausLoraLoader
 from .modules.upscaler_node import ZombiehausUpscaler
 from .modules.ksampler_node import ZombiehausKSampler
@@ -50,6 +51,13 @@ from .modules.style_picker_node import ZombiehausStylePicker
 from .modules.hires_fix_node import ZombiehausHiresFix
 from .modules.export_card_node import ZombiehausExportCard
 from .modules.wardrobe_inpaint_node import ZombiehausWardrobeInpaint
+from .modules.person_inpaint_node import ZombiehausPersonInpaint
+from .modules.persona_interact_node import ZombiehausPersonaInteract
+from .modules.dual_persona_director_node import ZombiehausDualPersonaDirector
+from .modules.scene_script_director_node import ZombiehausSceneScriptDirector
+from .modules.pipe_bus_node import ZombiehausPipeBus
+from .modules.prompt_variable_node import ZombiehausPromptVariable
+from .modules.studio_node import list_studio_profiles, load_profile_data, get_studio_profiles_dir
 from .modules.model_scryer_node import (
     ZombiehausModelScryer,
     inspect_safetensors_file,
@@ -136,6 +144,143 @@ async def ollama_status(request):
         "tested_url": ollama_url,
         "error": last_error
     })
+
+@server.PromptServer.instance.routes.get("/zombiehaus/studio/profiles")
+async def get_studio_profiles_api(request):
+    """API endpoint to list all available studio model profiles."""
+    try:
+        from .modules.studio_node import list_studio_profiles, load_profile_data
+        names = list_studio_profiles()
+        profiles = []
+        for name in names:
+            profiles.append({
+                "name": name,
+                "data": load_profile_data(name)
+            })
+        return web.json_response({"success": True, "profiles": profiles})
+    except Exception as e:
+        return web.json_response({"success": False, "message": str(e)})
+
+@server.PromptServer.instance.routes.post("/zombiehaus/studio/profiles/save")
+async def save_studio_profile_api(request):
+    """API endpoint to save a studio model profile."""
+    try:
+        from .modules.studio_node import get_studio_profiles_dir
+        body = await request.json()
+        name = body.get("name", "").strip()
+        data = body.get("data", {})
+        if not name:
+            return web.json_response({"success": False, "message": "Profile name is required"})
+
+        clean_name = re.sub(r'[\\/*?:"<>|]', "", name)
+        p_dir = get_studio_profiles_dir()
+        p_file = os.path.join(p_dir, f"{clean_name}.json")
+        with open(p_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        return web.json_response({"success": True, "name": clean_name})
+    except Exception as e:
+        return web.json_response({"success": False, "message": str(e)})
+
+@server.PromptServer.instance.routes.post("/zombiehaus/studio/profiles/delete")
+async def delete_studio_profile_api(request):
+    """API endpoint to delete a studio model profile."""
+    try:
+        from .modules.studio_node import get_studio_profiles_dir
+        body = await request.json()
+        name = body.get("name", "").strip()
+        if not name:
+            return web.json_response({"success": False, "message": "Profile name is required"})
+
+        clean_name = re.sub(r'[\\/*?:"<>|]', "", name)
+        p_dir = get_studio_profiles_dir()
+        p_file = os.path.join(p_dir, f"{clean_name}.json")
+        if os.path.isfile(p_file):
+            os.remove(p_file)
+            return web.json_response({"success": True, "deleted": clean_name})
+        return web.json_response({"success": False, "message": "Profile not found or is built-in"})
+    except Exception as e:
+        return web.json_response({"success": False, "message": str(e)})
+
+@server.PromptServer.instance.routes.get("/zombiehaus/studio")
+@server.PromptServer.instance.routes.get("/zombiehaus/studio/")
+async def serve_studio_page(request):
+    """Serve the standalone Zombiehaus Studio web interface."""
+    html_path = os.path.join(os.path.dirname(__file__), "web", "studio", "index.html")
+    if os.path.isfile(html_path):
+        return web.FileResponse(html_path)
+    return web.Response(text="Zombiehaus Studio index.html not found", status=404)
+
+@server.PromptServer.instance.routes.get("/zombiehaus/studio/{filename:.*}")
+async def serve_studio_static(request):
+    """Serve static assets directly under /zombiehaus/studio/."""
+    filename = request.match_info.get("filename", "")
+    base_dir = os.path.join(os.path.dirname(__file__), "web", "studio")
+    file_path = os.path.abspath(os.path.join(base_dir, filename))
+    if file_path.startswith(base_dir) and os.path.isfile(file_path):
+        return web.FileResponse(file_path)
+    return web.Response(status=404)
+
+@server.PromptServer.instance.routes.post("/zombiehaus/studio/open")
+async def open_studio_in_browser(request):
+    """Open the Zombiehaus Studio in the system's default browser."""
+    try:
+        import webbrowser
+        webbrowser.open("http://127.0.0.1:8188/zombiehaus/studio")
+        return web.json_response({"success": True})
+    except Exception as e:
+        return web.json_response({"success": False, "message": str(e)})
+
+@server.PromptServer.instance.routes.get("/zombiehaus/studio/models")
+async def get_studio_models_api(request):
+    """Return all installed checkpoints, diffusion models, vaes, clips, loras, upscalers, samplers, and schedulers."""
+    try:
+        import folder_paths
+        import comfy.samplers
+
+        def safe_list(folder_type):
+            try:
+                return folder_paths.get_filename_list(folder_type) or []
+            except Exception:
+                return []
+
+        checkpoints = ["None"] + safe_list("checkpoints")
+        unets = ["None"] + safe_list("diffusion_models")
+        vaes = ["None"] + safe_list("vae")
+        clips = ["disabled"] + safe_list("clip")
+        loras = ["None"] + safe_list("loras")
+        upscalers = ["None"] + safe_list("upscale_models")
+        detectors = []
+        try:
+            from .modules.allinone_detailer_node import scan_detector_models
+            detectors = [m for m in scan_detector_models() if m not in ("disabled", "(no models found)")]
+        except Exception:
+            pass
+
+        samplers = []
+        schedulers = []
+        try:
+            samplers = list(comfy.samplers.KSampler.SAMPLERS)
+        except Exception:
+            pass
+        try:
+            schedulers = list(comfy.samplers.KSampler.SCHEDULERS)
+        except Exception:
+            pass
+
+        return web.json_response({
+            "success": True,
+            "checkpoints": checkpoints,
+            "unets": unets,
+            "vaes": vaes,
+            "clips": clips,
+            "loras": loras,
+            "upscalers": upscalers,
+            "detectors": detectors,
+            "samplers": samplers,
+            "schedulers": schedulers
+        })
+    except Exception as e:
+        return web.json_response({"success": False, "message": str(e)})
 
 @server.PromptServer.instance.routes.post("/zombiehaus/enhance_prompt")
 async def enhance_prompt(request):
@@ -572,6 +717,94 @@ async def gallery_metadata(request):
         msg = f"API Error getting metadata: {e}"
         print(f"[Zombiehaus Gallery] {msg}")
         return web.json_response({"success": False, "message": msg})
+
+@server.PromptServer.instance.routes.get("/zombiehaus/gallery/thumbnail")
+async def gallery_thumbnail(request):
+    """API endpoint to get a fast, cached thumbnail of an image for filmstrip and gallery views."""
+    try:
+        filename = request.query.get("filename", "").strip()
+        subpath = request.query.get("path", request.query.get("subfolder", "")).strip()
+        image_type = request.query.get("type", "output").strip()
+        
+        if not filename:
+            return web.json_response({"success": False, "message": "No filename provided"}, status=400)
+            
+        try:
+            size = max(64, min(int(request.query.get("size", 256)), 512))
+        except (ValueError, TypeError):
+            size = 256
+            
+        if image_type == "input":
+            base_dir = folder_paths.get_input_directory()
+        elif image_type == "temp":
+            base_dir = folder_paths.get_temp_directory()
+        else:
+            base_dir = folder_paths.get_output_directory()
+            
+        if subpath:
+            full_path = os.path.join(base_dir, subpath, filename)
+        else:
+            full_path = os.path.join(base_dir, filename)
+            
+        full_path = os.path.normpath(full_path)
+        base_dir_norm = os.path.normpath(base_dir)
+        if not full_path.startswith(base_dir_norm):
+            return web.json_response({"success": False, "message": "Invalid path"}, status=403)
+            
+        if not os.path.isfile(full_path):
+            return web.json_response({"success": False, "message": "File not found"}, status=404)
+            
+        # Check thumbnail cache in temp directory
+        file_stat = os.stat(full_path)
+        thumb_dir = os.path.join(folder_paths.get_temp_directory(), "zombiehaus_thumbnails")
+        os.makedirs(thumb_dir, exist_ok=True)
+        
+        cache_key = f"{full_path}_{file_stat.st_mtime}_{file_stat.st_size}_{size}"
+        hash_name = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:24]
+        cached_path = os.path.join(thumb_dir, f"thumb_{hash_name}.webp")
+        
+        if os.path.isfile(cached_path):
+            return web.FileResponse(cached_path, headers={
+                "Cache-Control": "public, max-age=86400",
+                "Content-Type": "image/webp"
+            })
+            
+        def _make_thumbnail():
+            try:
+                with Image.open(full_path) as img:
+                    # Select frame 0 for animated formats
+                    if hasattr(img, "seek"):
+                        try:
+                            img.seek(0)
+                        except Exception:
+                            pass
+                    
+                    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                        thumb = img.convert("RGBA")
+                    else:
+                        thumb = img.convert("RGB")
+                    
+                    # Pillow thumbnail preserves aspect ratio fitting within size x size
+                    thumb.thumbnail((size, size), Image.Resampling.BILINEAR)
+                    thumb.save(cached_path, "WEBP", quality=82, method=2)
+                    return True
+            except Exception as ex:
+                print(f"[Zombiehaus Gallery] Thumbnail generation error for {filename}: {ex}")
+                return False
+                
+        success = await asyncio.to_thread(_make_thumbnail)
+        if success and os.path.isfile(cached_path):
+            return web.FileResponse(cached_path, headers={
+                "Cache-Control": "public, max-age=86400",
+                "Content-Type": "image/webp"
+            })
+        else:
+            # Fallback to serving original file directly
+            return web.FileResponse(full_path)
+    except Exception as e:
+        msg = f"API Error generating thumbnail: {e}"
+        print(f"[Zombiehaus Gallery] {msg}")
+        return web.json_response({"success": False, "message": msg}, status=500)
 
 @server.PromptServer.instance.routes.get("/zombiehaus/refresh_input_files")
 async def refresh_input_files(request):
@@ -1805,6 +2038,7 @@ NODE_CLASS_MAPPINGS = {
     "ZombiehausPromptRefiner": OllamaPromptRefinerNode,
     "ZombiehausImageForPrompting": ZombiehausImageForPromptingNode,
     "ZombiehausBatchKSampler": ZombiehausBatchKSampler,
+    "ZombiehausEmbeddingLoader": ZombiehausEmbeddingLoader,
     "ZombiehausLoraLoader": ZombiehausLoraLoader,
     "ZombiehausUpscaler": ZombiehausUpscaler,
     "ZombiehausKSampler": ZombiehausKSampler,
@@ -1857,6 +2091,12 @@ NODE_CLASS_MAPPINGS = {
     "ZombiehausHiresFix": ZombiehausHiresFix,
     "ZombiehausExportCard": ZombiehausExportCard,
     "ZombiehausWardrobeInpaint": ZombiehausWardrobeInpaint,
+    "ZombiehausPersonInpaint": ZombiehausPersonInpaint,
+    "ZombiehausPersonaInteract": ZombiehausPersonaInteract,
+    "ZombiehausDualPersonaDirector": ZombiehausDualPersonaDirector,
+    "ZombiehausSceneScriptDirector": ZombiehausSceneScriptDirector,
+    "ZombiehausPipeBus": ZombiehausPipeBus,
+    "ZombiehausPromptVariable": ZombiehausPromptVariable,
     "ZombiehausModelScryer": ZombiehausModelScryer,
 }
 
@@ -1865,6 +2105,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ZombiehausPromptRefiner": "Zombiehaus Ollama Prompt Refiner",
     "ZombiehausImageForPrompting": "Zombiehaus Image For Prompting",
     "ZombiehausBatchKSampler": "Zombiehaus Batch KSampler",
+    "ZombiehausEmbeddingLoader": "Zombiehaus Embedding Loader",
     "ZombiehausLoraLoader": "Zombiehaus LoRA Deck",
     "ZombiehausUpscaler": "Zombiehaus Upscaler",
     "ZombiehausKSampler": "Zombiehaus KSampler",
@@ -1917,6 +2158,12 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ZombiehausHiresFix": "Zombiehaus All-in-One Hires Fix",
     "ZombiehausExportCard": "Zombiehaus Social Export Card",
     "ZombiehausWardrobeInpaint": "Zombiehaus Wardrobe Inpaint",
+    "ZombiehausPersonInpaint": "Zombiehaus Person Inpaint & Interaction Director",
+    "ZombiehausPersonaInteract": "Zombiehaus Persona Interact & Duo Director",
+    "ZombiehausDualPersonaDirector": "Zombiehaus Dual Persona Director (Regional LoRA)",
+    "ZombiehausSceneScriptDirector": "Zombiehaus Scene Script Director (N-Persona)",
+    "ZombiehausPipeBus": "Zombiehaus Pipe Bus (Distribution)",
+    "ZombiehausPromptVariable": "Zombiehaus Prompt Variable",
     "ZombiehausModelScryer": "Zombiehaus Model Scryer (WeightScryer)",
 }
 

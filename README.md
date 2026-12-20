@@ -19,6 +19,7 @@ A comprehensive collection of professional-grade custom nodes for ComfyUI, featu
 ComfyUI-Zombiehaus by zombiehaus provides custom nodes organized into six categories:
 
 **▥ Workspaces, UI & Flagship Studios**
+- [Zombiehaus Studio (Workstation & Flagship Modes)](docs/ZombiehausStudio.md) - Standalone, zero-wiring full-screen creative suite with 6 production modes: Screenplay Direction, Image Generation, Image Edit (i2i / SegFormer Wardrobe Try-On / Photoreal Polish), Video DiT Synthesis, Suno-grade Vocal Music Production, and List/Wildcard Curation.
 - [Zombiehaus Card Theme & Theme Studio](docs/ZombiehausCardTheme.md) - Tactile card node re-skinning for ComfyUI with 100% native wire routing, active execution glow pulses, dynamic text editor proportions, 19" studio equipment racks for minimized nodes, and an in-app Theme Studio for custom color palettes and presets.
 - [Zombiehaus Deck Studio](docs/ZombiehausDeckStudio.md) - Modular, column-and-card workspace interface organizing ComfyUI nodes into 5 logical production stage columns with tactile interactive cards, no-spaghetti smart wire connections, and real-time execution feedback.
 - [Zombiehaus Image Tray](docs/ZombiehausImageTray.md) - Dockable, real-time bottom filmstrip stream with one-click workflow restoration, LoadImage node routing, clipboard export, and full-screen metadata lightbox.
@@ -41,6 +42,10 @@ ComfyUI-Zombiehaus by zombiehaus provides custom nodes organized into six catego
 
 **🖼️ Image Enhancement & Post-Processing**
 - Wardrobe Inpaint - Semantic clothing segmentation (SegFormer ATR) and clean latent inpainting for virtual try-on and outfit replacement
+- [Zombiehaus Person Inpaint & Interaction Director](docs/ZombiehausPersonInpaint.md) - Add a second person to existing images with targeted YOLO anatomical staging, contact overlap dilation, and complete interaction freedom
+- [Zombiehaus Persona Interact & Duo Director](docs/ZombiehausPersonaInteract.md) - Holistic canvas generation and automated Persona 1 identity preservation for natural multi-person interactions without inpaint seams
+- [Zombiehaus Dual Persona Director (Regional LoRA)](docs/ZombiehausDualPersonaDirector.md) - Generate two distinct characters from two separate LoRAs with full-body anatomical realism, independent physiques, and seamless physical contact
+- [Zombiehaus Scene Script Director (N-Persona)](docs/ZombiehausSceneScriptDirector.md) - Screenplay script-driven director for 2 to N personas with independent LoRAs, auto-column or 2D box staging, and unified physical interaction
 - [Detailer Slot & All-in-One Detailer](docs/allinone-detailer.md) - Modular YOLO detection + inpaint passes with dynamic drag-and-drop slot reordering, auto-naming, and pipe support
 - Model Upscale - All-in-one neural upscaler (e.g. 4x-UltraSharp) with optional downscale and pre-downscale upscale saving
 - Upscaler - Tiled upscaling with seam fixing and post-processing
@@ -62,9 +67,11 @@ ComfyUI-Zombiehaus by zombiehaus provides custom nodes organized into six catego
 - Conditioning Concat - Encode text and concatenate onto existing conditioning
 
 **🛠️ Utilities & Prompting**
+- [Zombiehaus Pipe Bus (Distribution)](docs/ZombiehausPipeBus.md) - Global pipeline distribution, bus unbundling, and mid-stream component overrides (pipe, model, clip, vae, positive, negative, latent, image, seed)
 - Master Seed - Centralized master seed generator and synchronizer (randomize, fixed, increment, decrement)
 - [Smart Resizer & Image Scale Down By](docs/smart-resizer.md) - Aspect ratio optimization, smart cropping/padding, and high-quality Lanczos downscaling (drop-in replacement for `easy imageScaleDownBy`)
 - Show Text - Simple text display for prompts, LoRA logs, and debugging
+- [Embedding Loader](docs/embedding-loader.md) - Discover, format, and weight positive and negative textual inversion embeddings with direct outputs into Text Editor
 - Text Editor - Interactive text editor with live syntax highlighting, intelligent autocomplete (__lists__, $vars, %sys%, <loras>), tag weight stepping (Ctrl+Up/Down), negative presets, direct CLIP conditioning, pipe passthrough, and category-filtered save/load
 - Model Scryer - Deep neural model introspection (WeightScryer integration), automatic trigger and tag discovery, and interactive on-canvas clipboard board ([Documentation](docs/ModelScryer.md))
 - List Curator - Curated trait pool selector with on-canvas editor, live syntax highlighting, item counter, and autocomplete ([Documentation](docs/list-curator.md))
@@ -259,6 +266,8 @@ Edit `config.json` to configure:
 - [Conditioning Concat](docs/conditioning-concat.md)
 
 **Utilities**
+- [Zombiehaus Pipe Bus (Distribution)](docs/ZombiehausPipeBus.md) (Global Bus Routing, Component Overrides & Unified Unbundling)
+- [Zombiehaus Prompt Variable](docs/ZombiehausPromptVariable.md) (Dynamic Variable & Object Property Extractor for Downstream Nodes & Filename Prefixes)
 - [Model Scryer (WeightScryer)](docs/ModelScryer.md) (Automated Triggers, Safetensors Census & Interactive Tag Board)
 - [Show Text](docs/show-text.md)
 - [Text Editor](docs/text-editor.md) (with Weight Translation, Dynamic Prompts & Wildcards)
@@ -320,6 +329,14 @@ Text → Ollama Prompt Refiner → CLIP Text Encode → Generation
 ```
 KSampler → image → All-in-One Detailer → Upscaler → Save Image
 ```
+
+### Two-Person Interaction & Add-Person Inpainting
+Add a second person into an existing picture with complete interaction freedom (holding hands, kissing, embrace, sitting beside) using LoRA separation and zero identity bleed:
+```
+[Load Base Picture] ── IMAGE ──► [Zombiehaus Person Inpaint & Interaction Director] ── IMAGE ──► [Save Image]
+[Model / LoRA Deck] ── PIPE  ──►
+```
+- See **[Zombiehaus Person Inpaint Documentation](docs/ZombiehausPersonInpaint.md)** for detailed interaction guides, YOLO auto-staging, and contact overlap controls.
 
 ---
 
